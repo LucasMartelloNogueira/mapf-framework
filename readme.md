@@ -56,15 +56,15 @@ argumentos opcionais, conforme as regras de cada solver.
 | `-agents` | Número de agentes usados no experimento. Para `k` agentes, lê os primeiros `k` agentes do arquivo indicado em `-scen`. | Obrigatório. Inteiro maior ou igual a `0`; o cenário deve conter pelo menos essa quantidade de agentes. |
 | `-threads` | Número de threads usadas para encontrar os caminhos iniciais em `LocalPathRepairParallelSolver`. | Inteiro maior que `0`. Obrigatório para `LocalPathRepairParallelSolver` e não aceito pelos outros solvers. |
 | `-localRepairStrategy` | Estratégia de resolução de conflitos no reparo local: `RESOLVE_BY_AGENT` prioriza a ordem dos agentes; `RESOLVE_BY_TIME` prioriza os conflitos pelo instante em que ocorrem. | `RESOLVE_BY_AGENT` ou `RESOLVE_BY_TIME`. Opcional, com padrão `RESOLVE_BY_AGENT`. Aceito somente por `LocalPathRepairParallelSolver` e `LocalPathRepairIterativeSolver`. |
-| `-maxNewConflicts` | Quantidade máxima de novos conflitos que um caminho gerado pelo reparo local pode introduzir e ainda ser aceito. | Inteiro maior ou igual a `0`. Opcional, com padrão `0`. Aceito somente por `LocalPathRepairParallelSolver` e `LocalPathRepairIterativeSolver`. |
+| `-maxNewConflicts` | Aumento líquido máximo de conflitos que um caminho gerado pelo reparo local pode introduzir: conflitos que apareceram menos conflitos afetados que desapareceram. | Inteiro maior ou igual a `0`. Opcional, com padrão `0`. Aceito somente por `LocalPathRepairParallelSolver` e `LocalPathRepairIterativeSolver`. |
 | `-outputFolder` | Pasta, dentro de `results/`, na qual será criada a pasta própria da execução. | Opcional e aceito por todos os solvers. Deve ser um caminho relativo não vazio, sem `..`; quando omitido, a pasta da execução é criada diretamente em `results/`. |
 | `-saveResults` | Define se os arquivos de resultado serão gravados. | `true` ou `false`. Opcional e aceito por todos os solvers, com padrão `true`. Com `false`, o solver é executado normalmente, mas nenhuma pasta ou arquivo de resultado é criado. |
 
 Nos solvers de reparo local, cada reparo combina o prefixo preservado, uma ponte
 SIPP e o restante do caminho antigo. Os conflitos do sufixo são atualizados para
-as próximas iterações. Um caminho candidato é aceito quando introduz no máximo
-`maxNewConflicts` conflitos novos; com o padrão `0`, somente candidatos sem novos
-conflitos são aceitos. Se nenhuma ponte utilizável for encontrada, o solver tenta
+as próximas iterações. Um caminho candidato é aceito quando seu saldo de conflitos
+(`apareceram - desapareceram`) não excede `maxNewConflicts`; com o padrão `0`,
+reduções e trocas de saldo zero são aceitas. Se nenhuma ponte utilizável for encontrada, o solver tenta
 SIPP completo com permanência no destino. Se essa busca também falhar, retorna o
 último estado confirmado. Não há opção de continuar após uma falha.
 
@@ -301,7 +301,7 @@ map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustic
 | `num_threads` | Número de workers configurado para `LocalPathRepairParallelSolver`; vale `1` para os solvers sequenciais. |
 | `solver` | Solver executado. Valores: `PriorityPlanningSolver`, planejamento sequencial por prioridade; `LocalPathRepairParallelSolver`, caminhos iniciais em paralelo seguidos de reparo local; `LocalPathRepairIterativeSolver`, caminhos iniciais sequenciais seguidos de reparo local; `FullPathRepairIterativeSolver`, replanejamento sequencial dos caminhos completos envolvidos nos conflitos. |
 | `local_repair_strategy` | Estratégia dos solvers de reparo local. `RESOLVE_BY_AGENT` seleciona conflitos priorizando a ordem dos agentes; `RESOLVE_BY_TIME` seleciona primeiro o conflito de menor instante; `-` indica que o solver não usa reparo local. |
-| `maxNewConflicts` | Valor efetivo de `-maxNewConflicts`. Nos dois solvers de reparo local, limita a quantidade de conflitos novos aceita por caminho candidato; vale `0` por padrão e também para os solvers que não aceitam a flag. |
+| `maxNewConflicts` | Valor efetivo de `-maxNewConflicts`. Nos dois solvers de reparo local, limita o aumento líquido (`apareceram - desapareceram`) aceito por caminho candidato; vale `0` por padrão e também para os solvers que não aceitam a flag. |
 | `sameConfigCounter` | Quantidade de candidatos rejeitados pelos solvers de reparo local porque seu hash de configuração de 128 bits já havia sido visitado. Vale `0` para os demais solvers. O hash inclui a célula, o instante e o tamanho de cada caminho, além da identidade do agente; após um reparo aceito, somente a contribuição do agente alterado é recalculada. |
 | `num_inital_conflicts` | Quantidade de eventos de conflito, de vértice ou de aresta, detectados nos caminhos iniciais. O nome da coluna contém `inital` por compatibilidade com o schema atual. |
 | `num_resolved_conflicts` | Quantidade de conflitos iniciais que deixaram de permanecer no resultado, calculada como `max(num_inital_conflicts - num_unresolved_conflicts, 0)`. |

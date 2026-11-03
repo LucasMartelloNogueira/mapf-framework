@@ -52,7 +52,7 @@ startTime + n - 1
 
 Repeated cell pointers represent explicit waits. Reverse-edge reservations are indexed by arrival time and prevent opposite-direction swaps.
 
-The project uses stay-at-target semantics: every destination is reserved from arrival onward. Intermediate bridge endpoints use `GoalOccupation::Transient`. A bridge that ends the complete path, and the complete fallback, use `GoalOccupation::Permanent`. A copied suffix is checked against explicit vertex reservations, edge swaps, and permanent occupancy; it is accepted only while its conflict count remains within `maxNewConflicts`.
+The project uses stay-at-target semantics: every destination is reserved from arrival onward. Intermediate bridge endpoints use `GoalOccupation::Transient`. A bridge that ends the complete path, and the complete fallback, use `GoalOccupation::Permanent`. A copied suffix is checked against explicit vertex reservations, edge swaps, and permanent occupancy; it is accepted when its signed net conflict increase (appeared minus disappeared affected records) does not exceed `maxNewConflicts`.
 
 `AStarSippSolver` accepts an explicit policy when reusing a table:
 
@@ -127,13 +127,19 @@ a, floor(a / 2), floor(floor(a / 2) / 2), ..., 0
 The resulting path is the old prefix through the anchor, the bridge without
 its first cell, and the old suffix after the reconnection cell. Neither bridge
 endpoint is duplicated. Before accepting the assembled path,
-`solver_utils::canAcceptNewPath` scans the suffix from the anchor at its
+`solver_utils::getConflictsDiffs` scans the suffix from the anchor at its
 absolute time. It checks explicit and permanent vertex occupancy, reverse-edge
 swaps, and later visits to the candidate's permanently occupied destination.
-Each vertex event is counted once regardless of its number of participants. A
-count exceeding `maxNewConflicts` rejects the candidate and advances to the next
-anchor. The complete fallback is checked from time zero. The default `0` accepts
-only candidates without new conflicts.
+Each vertex event is counted once regardless of its number of participants.
+
+The query compares those candidate events with the active agent's old events
+in the affected suffix. Retained records contribute zero; its signed balance is
+the number that appeared minus the number that disappeared. A balance exceeding
+`maxNewConflicts` rejects the candidate and advances to the next anchor. The
+complete fallback is compared from time zero. The default `0` permits a net-zero
+replacement or net reduction, even when the candidate still contains a
+conflict. The returned appeared/disappeared sets are diagnostic for now;
+`UpdateSolutionConflictsV2` remains responsible for committed conflict updates.
 
 Structural checks preserve the endpoints, legal moves/waits and supported time
 range. A 128-bit incremental hash tracks every confirmed configuration. A

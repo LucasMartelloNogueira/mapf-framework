@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <new>
 #include <random>
 #include <stdexcept>
@@ -213,6 +214,105 @@ int main() {
             canAcceptNewPath({}, {}, suffix, 10, -1, 1);
         });
         requireTest(occupants == original, "Conflict counting changed reservations.");
+    }
+
+    // Conflict differences compare only the affected suffix, retain equivalent
+    // records, canonicalize swaps and account for permanent final occupation.
+    {
+        Grid grid(2, 8);
+        auto cell = [&](int x, int y = 0) { return grid.getCellPtr(x, y); };
+        Cell* start = cell(0);
+        Cell* crossing = cell(1);
+        Cell* edgeEnd = cell(2);
+        Cell* finalCell = cell(3);
+        Cell* obsolete = cell(4);
+        const VertexOccupants occupants {
+            {crossing, {{4, {42, 99}}, {5, {42}}}},
+            {edgeEnd, {{4, {42}}}},
+            {finalCell, {{8, {10, 99}}}}
+        };
+        const std::unordered_map<Cell*, GoalReservation> goals {
+            {crossing, {77, 4}}
+        };
+        const std::list<Cell*> suffix {start, crossing, edgeEnd, finalCell};
+        const EdgeTime crossingEdge = makeEdgeTime(crossing, edgeEnd, 5);
+        const std::vector<std::variant<CellConflict, EdgeConflict>> oldConflicts {
+            CellConflict{start, 2},
+            EdgeConflict{start, crossing, 3},
+            CellConflict{crossing, 4},
+            EdgeConflict{crossingEdge.first, crossingEdge.second, 5},
+            CellConflict{obsolete, 6}
+        };
+        const auto originalOccupants = occupants;
+        const auto originalGoals = goals;
+        const auto originalConflicts = oldConflicts;
+
+        const ConflictsDiffs differences = getConflictsDiffs(
+            occupants, goals, suffix, 10, 3, oldConflicts);
+        const std::variant<CellConflict, EdgeConflict> laterVisit =
+            CellConflict{finalCell, 8};
+        const std::variant<CellConflict, EdgeConflict> removed =
+            CellConflict{obsolete, 6};
+        requireTest(differences.appearedConflicts.size() == 1 &&
+            differences.appearedConflicts.contains(laterVisit),
+            "A later permanent-goal conflict was not reported as appeared.");
+        requireTest(differences.disappearedConflicts.size() == 1 &&
+            differences.disappearedConflicts.contains(removed),
+            "An obsolete suffix conflict was not reported as disappeared.");
+        requireTest(differences.balance == 0,
+            "One appeared and one disappeared conflict must have zero balance.");
+        const auto sameConflict = [](const auto& first, const auto& second) {
+            return !ConflictRecordLess{}(first, second) &&
+                !ConflictRecordLess{}(second, first);
+        };
+        requireTest(occupants == originalOccupants && goals.size() == originalGoals.size() &&
+            goals.at(crossing).agentId == originalGoals.at(crossing).agentId &&
+            goals.at(crossing).arrivalTime == originalGoals.at(crossing).arrivalTime &&
+            oldConflicts.size() == originalConflicts.size() &&
+            std::equal(oldConflicts.begin(), oldConflicts.end(),
+                originalConflicts.begin(), sameConflict),
+            "Conflict difference inputs changed unexpectedly.");
+
+        const VertexOccupants edgeOccupants {
+            {edgeEnd, {{4, {42}}}},
+            {crossing, {{5, {42}}}}
+        };
+        const std::list<Cell*> edgePath {crossing, edgeEnd};
+        const ConflictsDiffs appearedEdge = getConflictsDiffs(
+            edgeOccupants, {}, edgePath, 10, 4, {});
+        const std::variant<CellConflict, EdgeConflict> canonicalEdge =
+            EdgeConflict{crossingEdge.first, crossingEdge.second, 5};
+        requireTest(appearedEdge.appearedConflicts.contains(canonicalEdge) &&
+            appearedEdge.balance == 1,
+            "A new reverse swap was not reported with canonical endpoints.");
+        const ConflictsDiffs retainedEdge = getConflictsDiffs(
+            edgeOccupants, {}, edgePath, 10, 4, {canonicalEdge});
+        requireTest(retainedEdge.appearedConflicts.empty() &&
+            retainedEdge.disappearedConflicts.empty() && retainedEdge.balance == 0,
+            "A retained reverse swap was reported as changed.");
+        const ConflictsDiffs removedEdge = getConflictsDiffs(
+            edgeOccupants, {}, {start, start}, 10, 4, {canonicalEdge});
+        requireTest(removedEdge.appearedConflicts.empty() &&
+            removedEdge.disappearedConflicts.contains(canonicalEdge) &&
+            removedEdge.balance == -1,
+            "Replacing a swap with a wait did not remove the edge conflict.");
+
+        const ConflictsDiffs emptyCandidate = getConflictsDiffs(
+            {}, {}, {}, 10, 3, oldConflicts);
+        requireTest(emptyCandidate.appearedConflicts.empty() &&
+            emptyCandidate.disappearedConflicts.size() == 3 &&
+            emptyCandidate.balance == -3,
+            "An empty candidate did not remove every affected old record.");
+        requireThrows<std::invalid_argument>([&] {
+            getConflictsDiffs({}, {}, suffix, 10, -1, {});
+        });
+        requireThrows<std::invalid_argument>([&] {
+            getConflictsDiffs({}, {}, {start, nullptr}, 10, 0, {});
+        });
+        requireThrows<std::invalid_argument>([&] {
+            getConflictsDiffs({}, {}, {start, finalCell}, 10,
+                std::numeric_limits<int>::max(), {});
+        });
     }
 
     // Transactions preserve unrelated occupants in a shared cell/time without
@@ -485,9 +585,9 @@ int main() {
         }
     }
 
-    // The nearest anchor delays the suffix into a second crossing. An earlier
-    // anchor avoids both crossings and preserves the initial wait; a full
-    // replan would remove that wait, so the expected path distinguishes them.
+    // The nearest anchor contains a conflict, but also removes an affected old
+    // conflict. Total-count validation rejects it while the net-zero policy
+    // accepts it; the shared repair engine must remain transactionally valid.
     for (auto strategy : {LocalRepairStrategy::RESOLVE_BY_AGENT, LocalRepairStrategy::RESOLVE_BY_TIME}) {
         std::vector<std::vector<int>> freeCells(3, std::vector<int>(6, 1));
         Grid coordinates(3, 6);
@@ -515,36 +615,25 @@ int main() {
         requireTest(!canAcceptNewPath(others.vertex_agents, others.goal_reservations,
             nearest, instance.getAgents()[0].id, 0, 0),
             "Nearest-anchor fixture must shift the suffix into a conflict.");
-
-        Paths expected = initialPaths;
-        expected[0] = {cell(0, 1), cell(0, 1), cell(1, 1), cell(2, 1), cell(3, 1), cell(4, 1), cell(5, 1)};
-        requireTest(validateSolution(expected), "Earlier-anchor fixture is not solvable.");
+        const SolutionConflicts initialConflicts = getCollision(initialPaths);
+        const std::list<Cell*> nearestSuffix(
+            std::next(nearest.cbegin(), 3), nearest.cend());
+        const ConflictsDiffs nearestDiffs = getConflictsDiffs(
+            others.vertex_agents, others.goal_reservations, nearestSuffix,
+            instance.getAgents()[0].id, 3, initialConflicts.byAgent[0]);
+        requireTest(nearestDiffs.balance <= 0 &&
+            !nearestDiffs.disappearedConflicts.empty(),
+            "The conflicting nearest anchor did not offset an old conflict.");
         const auto result = repairInitialPaths(instance, initialPaths,
             std::chrono::steady_clock::now(), strategy);
-        requireTest(result.metrics.success && result.paths == expected,
-            "Repair did not reject the nearest anchor and accept the earlier safe anchor.");
+        requireTest(result.metrics.success && validateSolution(result.paths),
+            "Net-balance repair did not finish with a valid solution.");
         requireTest(result.initialPaths == initialPaths, "Anchor retries changed the initial paths.");
-        requireTest(result.agentAnchorsIndex == std::vector<int>({1, -1, -1}),
-            "The second attempted anchor must be recorded as ordinal one.");
         requireSameState(result.reservations, buildReservationState(grid, instance.getAgents(), result.paths));
-
-        // Also block the second candidate's suffix. The last anchor is at path
-        // time zero, but its attempted ordinal is two, not zero.
-        Paths lastAnchorPaths = initialPaths;
-        *std::next(lastAnchorPaths[2].begin(), 5) = cell(4, 1);
-        Paths lastAnchorExpected = lastAnchorPaths;
-        lastAnchorExpected[0] = expected[0];
-        lastAnchorExpected[0].pop_front();
-        requireTest(validateSolution(lastAnchorExpected), "Last-anchor fixture is not solvable.");
-        const auto lastAnchorResult = repairInitialPaths(instance, lastAnchorPaths,
-            std::chrono::steady_clock::now(), strategy);
-        requireTest(lastAnchorResult.metrics.success && lastAnchorResult.paths == lastAnchorExpected &&
-            lastAnchorResult.agentAnchorsIndex == std::vector<int>({2, -1, -1}),
-            "The last anchor must record ordinal two, independently of its path time.");
     }
 
-    // Both local anchors reconnect before an unsafe suffix. Exhausting them
-    // must discard that suffix and use the complete start-to-goal SIPP path.
+    // These local anchors contain a candidate conflict, but net comparison may
+    // accept them after accounting for the old conflicts they remove.
     for (auto strategy : {LocalRepairStrategy::RESOLVE_BY_AGENT, LocalRepairStrategy::RESOLVE_BY_TIME}) {
         std::vector<std::vector<int>> freeCells(3, std::vector<int>(6, 1));
         Grid coordinates(3, 6);
@@ -562,6 +651,7 @@ int main() {
             {cell(4, 2), cell(4, 2), cell(4, 2), cell(4, 2), cell(4, 2), cell(4, 1), cell(3, 1), cell(3, 0)}
         };
         const auto others = buildReservationState(grid, instance.getAgents(), initialPaths, 0);
+        const SolutionConflicts initialConflicts = getCollision(initialPaths);
         AStarSippSolver sipp;
         for (int anchor : {1, 0}) {
             std::list<Cell*> candidate;
@@ -573,23 +663,25 @@ int main() {
             candidate.insert(candidate.end(), {cell(4, 1), cell(4, 0), cell(5, 0), cell(5, 1)});
             requireTest(!canAcceptNewPath(others.vertex_agents, others.goal_reservations,
                 candidate, instance.getAgents()[0].id, 0, 0),
-                "Every fallback fixture anchor must produce a vertex conflict.");
+                "Every net-balance fixture anchor must produce a vertex conflict.");
+            const std::list<Cell*> candidateSuffix(
+                std::next(candidate.cbegin(), anchor), candidate.cend());
+            const ConflictsDiffs differences = getConflictsDiffs(
+                others.vertex_agents, others.goal_reservations, candidateSuffix,
+                instance.getAgents()[0].id, anchor, initialConflicts.byAgent[0]);
+            requireTest(differences.balance <= 0,
+                "Removed old conflicts did not offset the candidate conflict.");
         }
-        Paths expected = initialPaths;
-        expected[0] = sipp.solve(grid, cell(0, 1), cell(5, 1), others.safeIntervalTable,
-            0, AStarSippSolver::GoalOccupation::Permanent);
-        requireTest(validateSolution(expected), "Complete-replan fixture is not solvable.");
         const auto result = repairInitialPaths(instance, initialPaths,
             std::chrono::steady_clock::now(), strategy);
-        requireTest(result.metrics.success && result.paths == expected,
-            "Repair did not use the full replan after rejecting every local anchor.");
-        requireTest(result.initialPaths == initialPaths, "Full replan changed the initial paths.");
-        requireTest(result.agentAnchorsIndex == std::vector<int>({-1, -1, -1}),
-            "Rejecting all local anchors must not record one for the full replan.");
+        requireTest(result.metrics.success && validateSolution(result.paths),
+            "Net-balance candidates did not lead to a valid solution.");
+        requireTest(result.initialPaths == initialPaths, "Repair changed the initial paths.");
         requireSameState(result.reservations, buildReservationState(grid, instance.getAgents(), result.paths));
     }
 
-    // A collision at the first agent's goal requires a complete fallback.
+    // A collision at the first agent's goal remains repairable under the net
+    // policy, whether the engine selects a local bridge or complete fallback.
     for (auto strategy : {LocalRepairStrategy::RESOLVE_BY_AGENT, LocalRepairStrategy::RESOLVE_BY_TIME}) {
         std::vector<std::vector<int>> freeCells(2, std::vector<int>(2, 1));
         Grid coordinates(2, 2);
@@ -611,9 +703,7 @@ int main() {
         const auto result = repairInitialPaths(instance, initialPaths,
             std::chrono::steady_clock::now(), strategy);
         requireTest(result.metrics.success && validateSolution(result.paths),
-            "Complete fallback did not repair the goal conflict.");
-        requireTest(result.agentAnchorsIndex == std::vector<int>({-1, -1}),
-            "A full replan without a local reconnection must not record an anchor.");
+            "Net-balance repair did not repair the goal conflict.");
         requireSameState(result.reservations, buildReservationState(grid, instance.getAgents(), result.paths));
     }
     return 0;

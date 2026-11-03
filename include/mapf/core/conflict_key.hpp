@@ -35,4 +35,12 @@ namespace mapf {
         const std::variant<CellConflict, EdgeConflict>& first,
         const std::variant<CellConflict, EdgeConflict>& second
     );
+
+    // Orders conflict records by the same semantic key used by byAgent lists.
+    struct ConflictRecordLess {
+        bool operator()(
+            const std::variant<CellConflict, EdgeConflict>& first,
+            const std::variant<CellConflict, EdgeConflict>& second
+        ) const;
+    };
 }

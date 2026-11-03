@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mapf/core/conflict_key.hpp"
 #include "mapf/core/instance.hpp"
 #include "mapf/solvers/local_path_repair_solver.hpp"
 
@@ -8,9 +9,32 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <set>
+#include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace mapf::solver_utils {
+
+    struct ConflictsDiffs {
+        std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
+            appearedConflicts;
+        std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
+            disappearedConflicts;
+        int balance = 0;
+    };
+
+    // Compares a complete path or an absolute-time suffix with this agent's
+    // affected conflict records. Retained records are absent from both sets;
+    // balance is appearedConflicts.size() - disappearedConflicts.size().
+    ConflictsDiffs getConflictsDiffs(
+        const VertexOccupants& vertexOccupants,
+        const std::unordered_map<Cell*, GoalReservation>& goalReservations,
+        const std::list<Cell*>& newPath,
+        int agentId,
+        int t,
+        const std::vector<std::variant<CellConflict, EdgeConflict>>& agentConflicts
+    );
 
     // Tests a complete path or a suffix beginning at absolute time t against
     // reservations that exclude the active agent's old path. Vertex events are

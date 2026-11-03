@@ -295,11 +295,14 @@ namespace mapf {
                         const std::list<Cell*> pathFromAnchor(
                             std::next(newPath.cbegin(), static_cast<std::ptrdiff_t>(anchor)),
                             newPath.cend());
-                        if (!solver_utils::canAcceptNewPath(
-                            result.reservations.vertex_agents,
-                            result.reservations.goal_reservations,
-                            pathFromAnchor, activeAgentId, static_cast<int>(anchor),
-                            maxNewConflicts)) {
+                        const solver_utils::ConflictsDiffs conflictsDiffs =
+                            solver_utils::getConflictsDiffs(
+                                result.reservations.vertex_agents,
+                                result.reservations.goal_reservations,
+                                pathFromAnchor, activeAgentId,
+                                static_cast<int>(anchor),
+                                result.remainingConflicts.byAgent[activeIndex]);
+                        if (conflictsDiffs.balance > maxNewConflicts) {
                             continue;
                         }
                         const Hash128 newPathHash = hashPath(newPath, instance.getNumCols());
@@ -323,23 +326,27 @@ namespace mapf {
             if (!repairSuccess && !oldPath.empty()) {
                 newPath = sipp.solve(grid, oldPath.front(), oldPath.back(),
                     result.reservations.safeIntervalTable, 0, AStarSippSolver::GoalOccupation::Permanent);
-                if (structurallyValid(newPath, oldPath.front(), oldPath.back()) &&
-                    solver_utils::canAcceptNewPath(
-                        result.reservations.vertex_agents,
-                        result.reservations.goal_reservations,
-                        newPath, activeAgentId, 0, maxNewConflicts)) {
-                    const Hash128 newPathHash = hashPath(newPath, instance.getNumCols());
-                    const Hash128 candidateHash = configHash ^
-                        agentContribution(activeIndex, pathHashes[activeIndex]) ^
-                        agentContribution(activeIndex, newPathHash);
-                    if (visitedConfigurations.contains(candidateHash)) {
-                        ++sameConfigCounter;
-                    } else {
-                        acceptedPathHash = newPathHash;
-                        acceptedConfigHash = candidateHash;
-                        repairSuccess = true;
-                        repairStartIndex = 0;
-                        repairOutcome = AGENT_FULL_REPLAN;
+                if (structurallyValid(newPath, oldPath.front(), oldPath.back())) {
+                    const solver_utils::ConflictsDiffs conflictsDiffs =
+                        solver_utils::getConflictsDiffs(
+                            result.reservations.vertex_agents,
+                            result.reservations.goal_reservations,
+                            newPath, activeAgentId, 0,
+                            result.remainingConflicts.byAgent[activeIndex]);
+                    if (conflictsDiffs.balance <= maxNewConflicts) {
+                        const Hash128 newPathHash = hashPath(newPath, instance.getNumCols());
+                        const Hash128 candidateHash = configHash ^
+                            agentContribution(activeIndex, pathHashes[activeIndex]) ^
+                            agentContribution(activeIndex, newPathHash);
+                        if (visitedConfigurations.contains(candidateHash)) {
+                            ++sameConfigCounter;
+                        } else {
+                            acceptedPathHash = newPathHash;
+                            acceptedConfigHash = candidateHash;
+                            repairSuccess = true;
+                            repairStartIndex = 0;
+                            repairOutcome = AGENT_FULL_REPLAN;
+                        }
                     }
                 }
             }

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -181,6 +183,185 @@ namespace mapf::solver_utils {
             });
         }
 
+        void validateConflictQueryTime(const std::list<Cell*>& path, int t) {
+            if (t < 0) {
+                throw std::invalid_argument("Initial path time must be nonnegative.");
+            }
+            if (!path.empty() && path.size() - 1 >
+                static_cast<std::size_t>(std::numeric_limits<int>::max() - t)) {
+                throw std::invalid_argument("Path time is unrepresentable.");
+            }
+        }
+
+        bool hasOtherAgent(const std::unordered_set<int>* occupants, int agentId) {
+            return occupants != nullptr &&
+                std::any_of(occupants->begin(), occupants->end(), [agentId](int occupant) {
+                    return occupant != agentId;
+                });
+        }
+
+        bool hasReverseMovement(
+            const VertexOccupants& vertices, Cell* from, Cell* to,
+            int arrivalTime, int agentId
+        ) {
+            if (from == to || arrivalTime <= 0) {
+                return false;
+            }
+            const auto* starts = occupantsAt(vertices, to, arrivalTime - 1);
+            const auto* arrivals = occupantsAt(vertices, from, arrivalTime);
+            if (starts == nullptr || arrivals == nullptr) {
+                return false;
+            }
+            if (starts->size() > arrivals->size()) {
+                std::swap(starts, arrivals);
+            }
+            return std::any_of(starts->begin(), starts->end(), [&](int occupant) {
+                return occupant != agentId && arrivals->contains(occupant);
+            });
+        }
+
+        template<class Visitor>
+        bool visitExplicitCandidateConflicts(
+            const VertexOccupants& vertexOccupants,
+            const std::unordered_map<Cell*, GoalReservation>& goalReservations,
+            const std::list<Cell*>& newPath, int agentId, int t, Visitor& visitor
+        ) {
+            Cell* previous = nullptr;
+            std::size_t offset = 0;
+            for (Cell* cell : newPath) {
+                if (cell == nullptr) {
+                    throw std::invalid_argument("Paths must not contain null cells.");
+                }
+                const int time = t + static_cast<int>(offset);
+                bool vertexConflict = hasOtherAgent(
+                    occupantsAt(vertexOccupants, cell, time), agentId);
+                const auto goal = goalReservations.find(cell);
+                vertexConflict = vertexConflict || (goal != goalReservations.end() &&
+                    goal->second.agentId != agentId && goal->second.arrivalTime <= time);
+                if (vertexConflict && !visitor(std::variant<CellConflict, EdgeConflict>{
+                    CellConflict{cell, time}})) {
+                    return false;
+                }
+                if (previous != nullptr && hasReverseMovement(
+                    vertexOccupants, previous, cell, time, agentId)) {
+                    const EdgeTime edge = makeEdgeTime(previous, cell, time);
+                    if (!visitor(std::variant<CellConflict, EdgeConflict>{
+                        EdgeConflict{edge.first, edge.second, time}})) {
+                        return false;
+                    }
+                }
+                previous = cell;
+                ++offset;
+            }
+            return true;
+        }
+
+        template<class Visitor>
+        bool visitLaterGoalConflicts(
+            const VertexOccupants& vertexOccupants, const std::list<Cell*>& newPath,
+            int agentId, int t, Visitor& visitor
+        ) {
+            if (newPath.empty()) {
+                return true;
+            }
+            const int finalArrival = t + static_cast<int>(newPath.size() - 1);
+            Cell* finalCell = newPath.back();
+            const auto finalVisits = vertexOccupants.find(finalCell);
+            if (finalVisits == vertexOccupants.end()) {
+                return true;
+            }
+            for (const auto& [visitTime, occupants] : finalVisits->second) {
+                if (visitTime > finalArrival && hasOtherAgent(&occupants, agentId) &&
+                    !visitor(std::variant<CellConflict, EdgeConflict>{
+                        CellConflict{finalCell, visitTime}})) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        template<class Visitor>
+        bool visitCandidateConflicts(
+            const VertexOccupants& vertexOccupants,
+            const std::unordered_map<Cell*, GoalReservation>& goalReservations,
+            const std::list<Cell*>& newPath, int agentId, int t, Visitor& visitor
+        ) {
+            return visitExplicitCandidateConflicts(
+                vertexOccupants, goalReservations, newPath, agentId, t, visitor) &&
+                visitLaterGoalConflicts(vertexOccupants, newPath, agentId, t, visitor);
+        }
+
+        int checkedConflictBalance(std::size_t appeared, std::size_t disappeared) {
+            if (appeared >= disappeared) {
+                const std::size_t difference = appeared - disappeared;
+                if (difference > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                    throw std::overflow_error("Conflict balance is unrepresentable.");
+                }
+                return static_cast<int>(difference);
+            }
+            const std::size_t difference = disappeared - appeared;
+            const std::size_t minimumMagnitude =
+                static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
+            if (difference > minimumMagnitude) {
+                throw std::overflow_error("Conflict balance is unrepresentable.");
+            }
+            return difference == minimumMagnitude
+                ? std::numeric_limits<int>::min()
+                : -static_cast<int>(difference);
+        }
+
+        std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
+        collectAffectedOldConflicts(
+            const std::vector<std::variant<CellConflict, EdgeConflict>>& agentConflicts,
+            int t
+        ) {
+            std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess> affected;
+
+            for (const std::variant<CellConflict, EdgeConflict>& conflict : agentConflicts) {
+                if (const CellConflict* vertex = std::get_if<CellConflict>(&conflict)) {
+                    if (vertex->time >= t) {
+                        affected.insert(*vertex);
+                    }
+                    continue;
+                }
+                const EdgeConflict& edge = std::get<EdgeConflict>(conflict);
+                if (edge.time > t) {
+                    const EdgeTime key = makeEdgeTime(edge.cell_1, edge.cell_2, edge.time);
+                    affected.insert(EdgeConflict{key.first, key.second, key.time});
+                }
+            }
+            return affected;
+        }
+
+        void populateConflictDifferences(
+            const std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>& candidate,
+            const std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>& old,
+            ConflictsDiffs& result
+        ) {
+            std::set_difference(
+                candidate.begin(), 
+                candidate.end(), 
+                old.begin(), 
+                old.end(),
+                std::inserter(result.appearedConflicts, result.appearedConflicts.end()),
+                ConflictRecordLess{}
+            );
+            
+            std::set_difference(
+                old.begin(), 
+                old.end(), 
+                candidate.begin(), 
+                candidate.end(),
+                std::inserter(result.disappearedConflicts, result.disappearedConflicts.end()),
+                ConflictRecordLess{}
+            );
+            
+            result.balance = checkedConflictBalance(
+                result.appearedConflicts.size(), 
+                result.disappearedConflicts.size()
+            );
+        }
+
         void registerPathReservations(
             PathReservationState& state, const std::list<Cell*>& path, int agentId,
             ReservationUndoLog* undo = nullptr
@@ -291,99 +472,49 @@ namespace mapf::solver_utils {
         int t,
         int maxNewConflicts
     ) {
-        if (t < 0) {
-            throw std::invalid_argument("Initial path time must be nonnegative.");
-        }
-        if (!newPath.empty() && newPath.size() - 1 >
-            static_cast<std::size_t>(std::numeric_limits<int>::max() - t)) {
-            throw std::invalid_argument("Path time is unrepresentable.");
-        }
+        validateConflictQueryTime(newPath, t);
         if (maxNewConflicts < 0) {
             return false;
         }
-
-        const auto hasOtherAgent = [agentId](const std::unordered_set<int>* occupants) {
-            return occupants != nullptr &&
-                std::any_of(occupants->begin(), occupants->end(), [agentId](int occupant) {
-                    return occupant != agentId;
-                });
+        std::size_t newConflicts = 0;
+        const auto countWithinLimit = [&](
+            const std::variant<CellConflict, EdgeConflict>&
+        ) {
+            ++newConflicts;
+            return newConflicts <= static_cast<std::size_t>(maxNewConflicts);
         };
-        const auto hasReverseMovement = [&](Cell* from, Cell* to, int arrivalTime) {
-            if (from == to || arrivalTime <= 0) {
-                return false;
-            }
-            const auto* reverseStarts = occupantsAt(
-                vertexOccupants, to, arrivalTime - 1);
-            const auto* reverseArrives = occupantsAt(
-                vertexOccupants, from, arrivalTime);
-            if (reverseStarts == nullptr || reverseArrives == nullptr) {
-                return false;
-            }
-            if (reverseStarts->size() > reverseArrives->size()) {
-                std::swap(reverseStarts, reverseArrives);
-            }
-            return std::any_of(reverseStarts->begin(), reverseStarts->end(),
-                [&](int occupant) {
-                    return occupant != agentId && reverseArrives->contains(occupant);
-                });
-        };
+        return visitCandidateConflicts(
+            vertexOccupants, goalReservations, newPath, agentId, t,
+            countWithinLimit);
+    }
 
-        int newConflicts = 0;
-
-        Cell* previous = nullptr;
-        std::size_t offset = 0;
-        for (Cell* cell : newPath) {
-            if (cell == nullptr) {
-                throw std::invalid_argument("Paths must not contain null cells.");
-            }
-            const int time = t + static_cast<int>(offset);
-
-            bool vertexConflict = hasOtherAgent(occupantsAt(vertexOccupants, cell, time));
-            const auto goal = goalReservations.find(cell);
-            if (goal != goalReservations.end() && goal->second.agentId != agentId &&
-                goal->second.arrivalTime <= time) {
-                vertexConflict = true;
-            }
-            if (vertexConflict) {
-                ++newConflicts;
-                if (newConflicts > maxNewConflicts) {
-                    return false;
-                }
-            }
-            if (previous != nullptr && hasReverseMovement(previous, cell, time)) {
-                ++newConflicts;
-                if (newConflicts > maxNewConflicts) {
-                    return false;
-                }
-            }
-
-            previous = cell;
-            ++offset;
-        }
-
-        if (newPath.empty()) {
+    ConflictsDiffs getConflictsDiffs(
+        const VertexOccupants& vertexOccupants,
+        const std::unordered_map<Cell*, GoalReservation>& goalReservations,
+        const std::list<Cell*>& newPath,
+        int agentId,
+        int t,
+        const std::vector<std::variant<CellConflict, EdgeConflict>>& agentConflicts
+    ) {
+        validateConflictQueryTime(newPath, t);
+        std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess> candidateConflicts;
+        
+        const auto collectConflict = [&](
+            const std::variant<CellConflict, EdgeConflict>& conflict
+        ) {
+            candidateConflicts.insert(conflict);
             return true;
-        }
+        };
+        visitCandidateConflicts(
+            vertexOccupants, goalReservations, newPath, agentId, t,
+            collectConflict);
 
-        const int finalArrival = t + static_cast<int>(newPath.size() - 1);
-        Cell* finalCell = newPath.back();
-
-        // The candidate remains at its destination after its explicit path
-        // ends. Every later explicit visit by another agent creates one vertex
-        // event with that permanent occupation.
-        const auto finalVisits = vertexOccupants.find(finalCell);
-        if (finalVisits != vertexOccupants.end()) {
-            for (const auto& [visitTime, occupants] : finalVisits->second) {
-                if (visitTime > finalArrival && hasOtherAgent(&occupants)) {
-                    ++newConflicts;
-                    if (newConflicts > maxNewConflicts) {
-                        return false;
-                    }
-                }
-            }
-        }
-
-        return true;
+        const std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
+            affectedOldConflicts = collectAffectedOldConflicts(agentConflicts, t);
+        
+            ConflictsDiffs result;
+        populateConflictDifferences(candidateConflicts, affectedOldConflicts, result);
+        return result;
     }
 
     namespace {

@@ -222,7 +222,10 @@ int main() {
 
         // Reject misaligned ordinals and values below the unused sentinel.
         const auto beforeInvalidAnchors = resultDirectories();
-        for (const auto& indices : {std::vector<int>{0, 1}, std::vector<int>{-2}}) {
+        for (const auto& indices : {
+            std::vector<int>{0, 1},
+            std::vector<int>{mapf::AGENT_REPAIR_FAILED - 1}
+        }) {
             auto invalid = run;
             invalid.agentAnchorsIndex = indices;
             requireTest(!mapf::experiments::writeExperimentArtifacts(instance, invalid, 0.5),
@@ -351,7 +354,7 @@ int main() {
             "Uncommitted group paths leaked into the CSV.");
         const auto stats = readFile(directory / (prefix + "_stats.csv"));
         requireTest(stats.find("\n-,-,4,false,2,7,3,") != std::string::npos &&
-            stats.find(",false,1,FullPathRepairIterativeSolver,-,0,2,1,1\n") != std::string::npos,
+            stats.find(",false,1,FullPathRepairIterativeSolver,-,0,0,2,1,1\n") != std::string::npos,
             "Partial full-path metrics or metadata differ.");
         std::filesystem::remove_all(directory);
     }

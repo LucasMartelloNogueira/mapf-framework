@@ -66,4 +66,11 @@ namespace mapf {
     ) {
         return recordOrder(first) < recordOrder(second);
     }
+
+    bool ConflictRecordLess::operator()(
+        const std::variant<CellConflict, EdgeConflict>& first,
+        const std::variant<CellConflict, EdgeConflict>& second
+    ) const {
+        return conflictRecordComesBefore(first, second);
+    }
 }

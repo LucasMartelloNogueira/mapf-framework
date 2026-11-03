@@ -296,14 +296,15 @@ int main() {
                 conflicts.find("0-0,1-0,1,edge,0|1") != std::string::npos,
                 "Failed CLI run did not serialize its final edge conflict."
             );
+            const std::string failedAnchor = solver == "LocalPathRepairIterativeSolver" ? "-3" : "-";
             const std::string unusedAnchor = solver == "LocalPathRepairIterativeSolver" ? "-1" : "-";
             requireTest(
-                solution.find(",true,false," + unusedAnchor + ",") != std::string::npos,
+                solution.find(",true,false," + failedAnchor + ",") != std::string::npos,
                 "A conflicted final path was not marked unsuccessful."
             );
-            requireTest(solution.find("0,3,0-0,1-0,1,1,true,false," + unusedAnchor + ",0-0|1-0,0-0|1-0\n") != std::string::npos &&
+            requireTest(solution.find("0,3,0-0,1-0,1,1,true,false," + failedAnchor + ",0-0|1-0,0-0|1-0\n") != std::string::npos &&
                 solution.find("1,3,1-0,0-0,1,1,true,false," + unusedAnchor + ",1-0|0-0,1-0|0-0\n") != std::string::npos,
-                "Failed group serialized a partial replacement.");
+                "Failed group serialized incorrect paths or anchor sentinels.");
             std::filesystem::remove_all(runDirectory);
         }
     }

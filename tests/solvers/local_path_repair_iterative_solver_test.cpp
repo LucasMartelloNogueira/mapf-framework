@@ -128,8 +128,8 @@ int main() {
         mapf::LocalPathRepairResult result = solver.solve();
 
         requireTest(!result.metrics.success, "Impossible repair succeeded.");
-        requireTest(result.agentAnchorsIndex == std::vector<int>({-1, -1}),
-            "A failed local attempt must not record an accepted anchor.");
+        requireTest(result.agentAnchorsIndex == std::vector<int>({mapf::AGENT_REPAIR_FAILED, -1}),
+            "A failed local attempt did not record the failure sentinel.");
         requireTest(result.metrics.numInitialConflicts == 1 && result.metrics.numResolvedConflicts == 0 &&
             result.metrics.numUnresolvedConflicts == 1, "Failed repair conflict metrics are incorrect.");
         requireSamePaths(

@@ -118,10 +118,11 @@ para cada tentativa efetiva de reparo:
     remover o caminho completo do agente ativo do estado
     tentar as âncoras usando essa tabela estável
         validar a estrutura do candidato completo
-        validar com canAcceptNewPath o sufixo a partir do tempo da âncora
-        rejeitar ao encontrar conflito de vértice, aresta ou ocupação permanente
+        comparar com getConflictsDiffs o sufixo a partir do tempo da âncora
+        calcular saldo = conflitos que apareceram - conflitos que desapareceram
+        rejeitar quando o saldo for maior que maxNewConflicts
         se rejeitado: tentar a próxima âncora
-    se todas falharem: buscar caminho completo e validar a partir do tempo zero
+    se todas falharem: buscar caminho completo e comparar o saldo a partir do tempo zero
     se o fallback falhar: restaurar as entradas registradas e retornar falha
     se aceito:
         proteger entradas adicionais e adicionar o novo caminho completo ao estado
@@ -129,6 +130,12 @@ para cada tentativa efetiva de reparo:
         atualizar os conflitos afetados, incluindo as ocupações permanentes
         publicar caminhos e conflitos e confirmar a transação das reservas
 ```
+
+Para um sufixo iniciado em `t`, conflitos de vértice antigos em `time >= t` e
+conflitos de aresta antigos em `time > t` pertencem à parte afetada. Registros
+que permanecem no candidato não entram em nenhum lado da diferença. O valor
+padrão `maxNewConflicts = 0` aceita redução ou troca com saldo zero; os conjuntos
+detalhados retornados ainda não atualizam o índice de conflitos confirmado.
 
 Adicionar o novo caminho diretamente ao estado original deixaria reservas obsoletas. Exemplo: a rota antiga passa por `A@5` e a nova por `B@5`; sem exclusão prévia, ambas ficariam reservadas.
 
