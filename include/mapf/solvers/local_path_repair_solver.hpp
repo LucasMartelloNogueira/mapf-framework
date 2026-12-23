@@ -49,6 +49,8 @@ namespace mapf {
         // Number of candidates rejected because their 128-bit configuration
         // hash had already been confirmed during this repair.
         std::size_t sameConfigCounter = 0;
+        // Valid attempts repeating a confirmed set of conflicts, even over the balance limit.
+        std::size_t sameConflictHashCounter = 0;
         SolutionConflicts initialConflicts;
         SolutionConflicts remainingConflicts;
         PathReservationState reservations;

@@ -16,12 +16,25 @@
 
 namespace mapf::solver_utils {
 
+    struct ConflictEvents {
+        std::unordered_map<CellTime, VertexEvent, CellTimeHash> vertexEvents;
+        std::unordered_map<EdgeTime, EdgeEvent, EdgeTimeHash> edgeEvents;
+    };
+
+    // A participant change at one key replaces the old event with the new one.
+    struct GlobalConflictChanges {
+        ConflictEvents removed;
+        ConflictEvents added;
+    };
+
     struct ConflictsDiffs {
         std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
             appearedConflicts;
         std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
             disappearedConflicts;
         int balance = 0;
+        // Only the overload with a confirmed snapshot computes global changes.
+        std::optional<GlobalConflictChanges> global;
     };
 
     // Compares a complete path or an absolute-time suffix with this agent's
@@ -34,6 +47,20 @@ namespace mapf::solver_utils {
         int agentId,
         int t,
         const std::vector<std::variant<CellConflict, EdgeConflict>>& agentConflicts
+    );
+
+    // Evaluate a replacement starting at oldPath[t] with the same destination.
+    // Reservations exclude the active agent, current still includes it. Returns
+    // the same local balance plus the changes to both global event maps.
+    ConflictsDiffs getConflictsDiffs(
+        const VertexOccupants& vertexOccupants,
+        const std::unordered_map<Cell*, GoalReservation>& goalReservations,
+        const std::list<Cell*>& newPath,
+        int agentId,
+        int t,
+        const SolutionConflicts& current,
+        std::size_t activeIndex,
+        const std::vector<Cell*>& oldPath
     );
 
     // Tests a complete path or a suffix beginning at absolute time t against

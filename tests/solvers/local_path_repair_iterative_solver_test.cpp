@@ -63,8 +63,8 @@ int main() {
         requireTest(iterativeResult.agentAnchorsIndex == std::vector<int>({0, -1}) &&
             parallelResult.agentAnchorsIndex == iterativeResult.agentAnchorsIndex,
             "Both adapters must record anchor zero only for the repaired agent.");
-        requireTest(iterativeResult.sameConfigCounter == 0 &&
-            parallelResult.sameConfigCounter == 0,
+        requireTest(iterativeResult.sameConfigCounter == 0 && iterativeResult.sameConflictHashCounter == 0 &&
+            parallelResult.sameConfigCounter == 0 && parallelResult.sameConflictHashCounter == 0,
             "A new crossing configuration was reported as already visited.");
         for (const mapf::Result& metrics : {iterativeResult.metrics, parallelResult.metrics}) {
             requireTest(metrics.numInitialConflicts == 1 && metrics.numResolvedConflicts == 1 &&
@@ -102,6 +102,7 @@ int main() {
         mapf::LocalPathRepairResult result = solver.solve();
 
         requireTest(!result.metrics.success, "An unreachable initial path succeeded.");
+        requireTest(result.sameConflictHashCounter == 0, "Missing initial paths counted as repeats.");
         requireTest(result.agentAnchorsIndex == std::vector<int>({-1, -1}),
             "Missing initial paths must retain aligned, unused anchor entries.");
         requireTest(result.metrics.numInitialConflicts == 0 && result.metrics.numResolvedConflicts == 0 &&
@@ -183,6 +184,7 @@ int main() {
         mapf::LocalPathRepairResult result = solver.solve();
 
         requireTest(result.metrics.success, "The empty iterative instance failed.");
+        requireTest(result.sameConflictHashCounter == 0, "Initialization counted as a repeated conflict.");
         requireTest(result.metrics.numInitialConflicts == 0 && result.metrics.numResolvedConflicts == 0 &&
             result.metrics.numUnresolvedConflicts == 0, "Empty instance reported conflicts.");
         requireTest(

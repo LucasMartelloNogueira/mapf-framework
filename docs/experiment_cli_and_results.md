@@ -108,7 +108,7 @@ not exposed under the final prefix.
 ## Statistics Schema
 
 ```text
-map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustice,durationSeconds,time,multithreading,num_threads,solver,local_repair_strategy,maxNewConflicts,sameConfigCounter,num_inital_conflicts,num_resolved_conflicts,num_unresolved_conflicts
+map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustice,durationSeconds,time,multithreading,num_threads,solver,local_repair_strategy,maxNewConflicts,sameConfigCounter,sameConflictHashCounter,num_inital_conflicts,num_resolved_conflicts,num_unresolved_conflicts
 ```
 
 - `num_agents` is the exact non-negative value supplied through `-agents`.
@@ -130,9 +130,14 @@ map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustic
   for priority planning and full-path repair.
 - `maxNewConflicts` is the effective non-negative maximum net conflict increase
   for local repair. It is `0` by default and for solvers that reject the flag.
-- `sameConfigCounter` counts local-repair candidates rejected because their
-  128-bit configuration hash had already been visited. It is `0` for the other
-  solvers.
+- `sameConfigCounter` counts candidates within the balance limit whose complete
+  path configuration hash matches a confirmed state.
+- `sameConflictHashCounter` counts structurally valid local anchors and complete
+  fallbacks whose global conflict hash matches a confirmed state. Each attempt
+  counts once, even above the balance limit. Event identity includes participants
+  and their direction groups for swaps. Both counters can increment on one
+  attempt within the limit. Both include the initial state in their histories,
+  survive failed solves and remain zero outside the two local solvers.
 - `num_inital_conflicts` counts normalized vertex and edge conflicts in the
   initial paths.
 - `num_resolved_conflicts` is the initial conflict count minus the final count,
@@ -162,13 +167,11 @@ cost `0`. A missing path is an empty CSV field with cost `-1`.
 final vertex or edge conflict. A present but conflicted path is retained for
 diagnosis with `success_solution_path=false`.
 
-`agentAnchorsIndex` is the zero-based position of the last accepted local anchor
-for that agent: `0` means the first attempt, `1` the second, and so on. It is
-recorded by both local-repair solvers and is not the anchor's path timestep.
-For the two local-repair solvers, the value is `-1` if no local anchor was accepted
-or anchor metadata is unavailable. All other solvers serialize `-` in this column.
-Full replanning does not count as a local anchor and does not overwrite
-a previously accepted local-anchor index.
+`agentAnchorsIndex` records the latest local repair outcome for the agent. A
+nonnegative value is the zero-based ordinal of the accepted anchor, including
+earlier rejected attempts. The local solvers use `-1` for an unchanged path or
+unavailable metadata, `-2` for an accepted full replan and `-3` for failed
+repair. Other solvers serialize `-` in this column.
 
 ## Conflict Schema
 

@@ -153,6 +153,248 @@ namespace {
         }
         return path;
     }
+
+    // Check that differences contain complete old/new versions and no unchanged keys.
+    template<class Map>
+    void requireEventChanges(Map before, const Map& removed, const Map& added, const Map& after) {
+        for (const auto& [key, event] : removed) {
+            requireTest(before.at(key) == event, "Incorrect removed event.");
+            requireTest(!added.contains(key) || added.at(key) != event, "Unchanged event in changes.");
+            before.erase(key);
+        }
+        for (const auto& [key, event] : added) {
+            requireTest(before.emplace(key, event).second, "Missing removal for a replaced event.");
+        }
+        requireTest(before == after, "Applying global changes differs from getCollision.");
+    }
+
+    // Compare the read-only prediction and the committed index to independent full rebuilds.
+    ConflictsDiffs checkReplacement(Grid& grid, int width, Paths paths, int id,
+        const std::list<Cell*>& replacement, int anchor = 0
+    ) {
+        using local_path_repair_detail::hashEvents;
+        std::vector<Agent> agents;
+        for (const auto& path : paths) {
+            agents.push_back(agent(static_cast<int>(agents.size()), path.front(), path.back()));
+        }
+        auto state = buildReservationState(grid, agents, paths, id);
+        auto before = getCollision(paths);
+        const std::vector<Cell*> old(paths[id].begin(), paths[id].end());
+        const std::list<Cell*> suffix(std::next(replacement.begin(), anchor), replacement.end());
+        const auto local = getConflictsDiffs(state.vertex_agents, state.goal_reservations,
+            suffix, id, anchor, before.byAgent[id]);
+        const auto diff = getConflictsDiffs(state.vertex_agents, state.goal_reservations,
+            suffix, id, anchor, before, id, old);
+        requireTest(!local.global && diff.global && local.balance == diff.balance &&
+            local.appearedConflicts.size() == diff.appearedConflicts.size() &&
+            local.disappearedConflicts.size() == diff.disappearedConflicts.size(),
+            "Global query changed the local contract.");
+        requireSameState(state, buildReservationState(grid, agents, paths, id));
+        paths[id] = replacement;
+        const auto after = getCollision(paths);
+        const auto& [removed, added] = *diff.global;
+        requireEventChanges(before.vertexEvents, removed.vertexEvents, added.vertexEvents, after.vertexEvents);
+        requireEventChanges(before.edgeEvents, removed.edgeEvents, added.edgeEvents, after.edgeEvents);
+        const auto predicted = hashEvents(before, width) ^ hashEvents(removed, width) ^ hashEvents(added, width);
+        requireTest(predicted == hashEvents(after, width), "Incremental conflict hash differs from rebuild.");
+
+        updateReservationState(state, replacement, id);
+        UpdateSolutionConflictsV2(replacement, state, before, id, anchor);
+        requireSameState(state, buildReservationState(grid, agents, paths));
+        requireTest(before.vertexEvents == after.vertexEvents && before.edgeEvents == after.edgeEvents &&
+            hashEvents(before, width) == predicted, "Committed events differ from the prediction.");
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            const auto& actual = before.byAgent[i];
+            const auto& expected = after.byAgent[i];
+            requireTest(std::equal(actual.begin(), actual.end(), expected.begin(), expected.end(),
+                [](const auto& a, const auto& b) {
+                    return !conflictRecordComesBefore(a, b) && !conflictRecordComesBefore(b, a);
+                }), "Committed agent records differ from rebuild.");
+        }
+        return diff;
+    }
+
+    void checkVertexChanges() {
+        Grid grid(3, 3);
+        auto* left = grid.getCellPtr(0, 1);
+        auto* center = grid.getCellPtr(1, 1);
+        auto* right = grid.getCellPtr(2, 1);
+        auto* top = grid.getCellPtr(1, 0);
+        auto* bottom = grid.getCellPtr(1, 2);
+        const Paths triple{{left, center, right}, {top, center, bottom}, {right, center, top}};
+        auto pair = triple;
+        pair[0].push_front(left);
+        const auto leaving = checkReplacement(grid, 3, triple, 0, pair[0]);
+        const auto joining = checkReplacement(grid, 3, pair, 0, triple[0]);
+        const CellTime key{center, 1};
+        requireTest(leaving.balance == -1 && joining.balance == 1 &&
+            leaving.global->removed.vertexEvents.at(key).participants == std::unordered_set<int>{0, 1, 2} &&
+            leaving.global->added.vertexEvents.at(key).participants == std::unordered_set<int>{1, 2},
+            "Partial repair must replace the triple collision with a pair.");
+        LocalPathRepairResult result;
+        result.paths = triple;
+        result.remainingConflicts = getCollision(triple);
+        local_path_repair_detail::RepairHistory history(result, 3);
+        requireTest(history.evaluate(pair[0], 0, leaving, 0, result).has_value(),
+            "A partial repair with fewer participants was rejected.");
+
+        const Paths early{{left, center}, {top, top, center, bottom}};
+        const Paths late{{left, left, left, center}, early[1]};
+        const auto delayed = checkReplacement(grid, 3, early, 0, late[0]);
+        const auto unchanged = checkReplacement(grid, 3, early, 0, early[0]);
+        const auto advanced = checkReplacement(grid, 3, late, 0, early[0]);
+        requireTest(delayed.balance == 0 && delayed.global->removed.vertexEvents.contains({center, 2}) &&
+            unchanged.balance == 1 && unchanged.global->removed.vertexEvents.empty() &&
+            unchanged.global->added.vertexEvents.empty() && advanced.global->added.vertexEvents.contains({center, 2}),
+            "Parked owner changes must be independent of local balance.");
+    }
+
+    void checkGlobalQueryValidation() {
+        Grid grid(1, 2);
+        auto* a = grid.getCellPtr(0, 0);
+        auto* b = grid.getCellPtr(1, 0);
+        const auto current = getCollision({{a, b}});
+        const auto invalid = [&](std::list<Cell*> replacement, int id, int t, std::size_t index) {
+            requireThrows<std::invalid_argument>([&] {
+                getConflictsDiffs({}, {}, replacement, id, t, current, index, {a, b});
+            });
+        };
+        invalid({a, b}, 1, 0, 1);
+        invalid({a, b}, 1, 0, 0);
+        invalid({a, b}, 0, -1, 0);
+        invalid({a, b}, 0, 2, 0);
+        invalid({a, b}, 0, 1, 0);
+        invalid({a, nullptr, b}, 0, 0, 0);
+        invalid({a}, 0, 0, 0);
+        invalid({}, 0, 0, 0);
+        requireThrows<std::invalid_argument>([&] {
+            getConflictsDiffs({}, {}, {a, b}, 0, 0, current, 0, {});
+        });
+    }
+
+    void checkEdgeChanges() {
+        Grid grid(3, 4);
+        auto* left = grid.getCellPtr(0, 1);
+        auto* u = grid.getCellPtr(1, 1);
+        auto* v = grid.getCellPtr(2, 1);
+        auto* right = grid.getCellPtr(3, 1);
+        auto* start = grid.getCellPtr(1, 0);
+        auto* goal = grid.getCellPtr(2, 2);
+        const Paths paths{{start, u, u, v, v, goal}, {left, u, u, v, right}, {right, v, v, u, left}};
+        const auto key = makeEdgeTime(u, v, 3);
+        const auto flipped = checkReplacement(grid, 4, paths, 0, {start, grid.getCellPtr(2, 0), v, u, v, goal});
+        requireTest(flipped.global->removed.edgeEvents.at(key).forward.contains(0) &&
+            flipped.global->added.edgeEvents.at(key).reverse.contains(0),
+            "Retained swap lost the active agent's change of direction.");
+        const auto removed = checkReplacement(grid, 4, paths, 2, {right, v, v, v, u, left}, 2);
+        requireTest(removed.global->removed.edgeEvents.contains(key) && removed.global->added.edgeEvents.empty(),
+            "A wait incorrectly preserved a swap with no reverse movements.");
+        const auto prefix = checkReplacement(grid, 4, paths, 0, {start, u, u, v, goal}, 3);
+        requireTest(prefix.global->removed.edgeEvents.empty() && prefix.global->added.edgeEvents.empty(),
+            "Movement arriving at the anchor was reconsidered.");
+    }
+
+    void checkConflictIdentity() {
+        using local_path_repair_detail::hashEvents;
+        Grid first(2, 3), second(2, 3);
+        ConflictEvents a, b;
+        a.vertexEvents[{first.getCellPtr(1, 0), 2}] = {{0, 1, 2}};
+        a.vertexEvents[{first.getCellPtr(0, 1), 3}] = {{0, 2}};
+        const auto edge = makeEdgeTime(first.getCellPtr(0, 0), first.getCellPtr(1, 0), 4);
+        a.edgeEvents[edge] = {{0, 2}, {1}};
+        b.vertexEvents[{second.getCellPtr(0, 1), 3}] = {{2, 0}};
+        b.vertexEvents[{second.getCellPtr(1, 0), 2}] = {{1, 2, 0}};
+        b.edgeEvents[makeEdgeTime(second.getCellPtr(1, 0), second.getCellPtr(0, 0), 4)] = {{2, 0}, {1}};
+        const auto original = hashEvents(a, 3);
+        requireTest(original == hashEvents(b, 3), "Hash depended on grid address or insertion order.");
+        a.edgeEvents[edge] = {{1}, {0, 2}};
+        requireTest(original != hashEvents(a, 3), "Hash lost canonical direction groups.");
+        const auto vertexHash = [&](int x, int t, std::unordered_set<int> ids) {
+            ConflictEvents events;
+            events.vertexEvents[{first.getCellPtr(x, 0), t}] = {std::move(ids)};
+            return hashEvents(events, 3);
+        };
+        const auto vertex = vertexHash(1, 4, {0, 1, 2});
+        requireTest(vertex != vertexHash(1, 4, {0, 1, 3}) && vertex != vertexHash(0, 4, {0, 1, 2}) &&
+            vertex != vertexHash(1, 5, {0, 1, 2}), "Hash lost participant identity, cell or time.");
+        a.vertexEvents.clear();
+        requireTest(vertex != hashEvents(a, 3), "Vertex and edge events were indistinguishable.");
+    }
+
+    // Synthetic differences isolate each history, including path-only hits.
+    void checkHistoryDecisions() {
+        Grid grid(1, 3);
+        auto* left = grid.getCellPtr(0, 0);
+        auto* center = grid.getCellPtr(1, 0);
+        auto* right = grid.getCellPtr(2, 0);
+        LocalPathRepairResult result;
+        result.paths = {{left, center, right}, {right, center, left}};
+        result.remainingConflicts = getCollision(result.paths);
+        local_path_repair_detail::RepairHistory history(result, 3);
+        const std::list<Cell*> replacement{left, left, center, right};
+        ConflictsDiffs repeated;
+        repeated.global.emplace();
+        auto changed = repeated;
+        changed.global->removed.vertexEvents = result.remainingConflicts.vertexEvents;
+        for (bool exceeds : {false, true}) {
+            for (bool sameConflicts : {false, true}) {
+                for (bool samePaths : {false, true}) {
+                    auto diff = sameConflicts ? repeated : changed;
+                    diff.balance = exceeds ? 1 : 0;
+                    result.sameConfigCounter = 0;
+                    result.sameConflictHashCounter = 0;
+                    const auto candidate = history.evaluate(
+                        samePaths ? result.paths[0] : replacement, 0, diff, 0, result);
+                    requireTest(candidate.has_value() == (!exceeds && !sameConflicts && !samePaths) &&
+                        result.sameConflictHashCounter == sameConflicts &&
+                        result.sameConfigCounter == (!exceeds && samePaths),
+                        "Candidate decision or counter ordering is incorrect.");
+                }
+            }
+        }
+        result.sameConfigCounter = result.sameConflictHashCounter = 0;
+        const auto fresh = history.evaluate(replacement, 0, changed, 0, result);
+        requireTest(fresh.has_value(), "An unconfirmed attempt polluted a history.");
+        history.confirm(0, *fresh);
+        std::swap(changed.global->removed, changed.global->added);
+        requireTest(!history.evaluate(result.paths[0], 0, changed, 0, result) &&
+            result.sameConfigCounter == 1 && result.sameConflictHashCounter == 1,
+            "A return to the initial configuration escaped the histories.");
+    }
+
+    void checkAnchorRetries(LocalRepairStrategy strategy) {
+        std::vector<std::vector<int>> freeCells(3, std::vector<int>(4, 1));
+        Grid coords(3, 4);
+        Instance instance(&freeCells, 3, 4, {
+            agent(0, coords.getCellPtr(0, 1), coords.getCellPtr(3, 1)),
+            agent(1, coords.getCellPtr(2, 0), coords.getCellPtr(2, 2))});
+        Grid& grid = instance.getGrid();
+        auto* s = grid.getCellPtr(0, 1);
+        auto* p = grid.getCellPtr(1, 1);
+        auto* c = grid.getCellPtr(2, 1);
+        auto* g = grid.getCellPtr(3, 1);
+        auto* top = grid.getCellPtr(2, 0);
+        auto* bottom = grid.getCellPtr(2, 2);
+        Paths initial{{s, p, c, p, c, g}, {top, top, c, bottom}};
+        // With a leading wait, the third anchor reaches c early and avoids fallback.
+        for (bool leadingWait : {false, true}) {
+            if (leadingWait) {
+                initial[0].push_front(s);
+                initial[1].push_front(top);
+            }
+            const auto result = local_path_repair_detail::repairInitialPaths(instance, initial,
+                std::chrono::steady_clock::now(), strategy, 0);
+            const std::list<Cell*> expected = leadingWait
+                ? std::list<Cell*>{s, p, c, g} : std::list<Cell*>{s, p, p, c, g};
+            requireTest(result.metrics.success && result.remainingConflicts.empty() &&
+                result.paths[0] == expected && result.paths[1] == initial[1] &&
+                result.agentAnchorsIndex[0] == (leadingWait ? 2 : AGENT_FULL_REPLAN),
+                "Repeating anchors did not advance to the right repair.");
+            requireTest(result.sameConflictHashCounter == 2 && result.sameConfigCounter == 0,
+                "Rejected paths should count repeated conflicts only.");
+            requireSameState(result.reservations, buildReservationState(grid, instance.getAgents(), result.paths));
+        }
+    }
 }
 
 int main() {
@@ -160,6 +402,32 @@ int main() {
     using namespace mapf::solver_utils;
     using mapf::local_path_repair_detail::repairInitialPaths;
     constexpr int infinity = SAFE_INTERVAL_INFINITY;
+    checkVertexChanges();
+    checkGlobalQueryValidation();
+    checkEdgeChanges();
+    checkConflictIdentity();
+    checkHistoryDecisions();
+    checkAnchorRetries(LocalRepairStrategy::RESOLVE_BY_AGENT);
+    checkAnchorRetries(LocalRepairStrategy::RESOLVE_BY_TIME);
+
+    // Random suffix replacements with a fixed seed, including anchors at the goal.
+    {
+        Grid grid(4, 4);
+        std::mt19937 random(11017);
+        Paths paths;
+        for (int i = 0; i < 4; ++i) {
+            paths.push_back(randomPath(grid, grid.getCellPtr(i, 0), grid.getCellPtr(3 - i, 3), random));
+        }
+        for (int i = 0; i < 150; ++i) {
+            const int id = i % 4;
+            const int anchor = static_cast<int>(random() % paths[id].size());
+            const auto start = std::next(paths[id].begin(), anchor);
+            auto replacement = randomPath(grid, *start, paths[id].back(), random);
+            replacement.insert(replacement.begin(), paths[id].begin(), start);
+            checkReplacement(grid, 4, paths, id, replacement, anchor);
+            paths[id] = std::move(replacement);
+        }
+    }
 
     // Candidate validation counts vertex events once per cell/time, edge swaps,
     // parked goal owners and visits after the candidate reaches its permanent

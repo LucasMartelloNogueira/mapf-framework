@@ -163,6 +163,7 @@ int main() {
             .initialPaths = {path},
             .solutionPaths = {path},
             .sameConfigCounter = local ? 7U : 0U,
+            .sameConflictHashCounter = local ? 2U : 0U,
             .numAgents = 1,
             .solver = solver,
             .multithreading = false,
@@ -189,7 +190,7 @@ int main() {
         requireTest(!std::filesystem::exists(conflicts), "Successful run wrote conflicts.");
         requireTest(
             readFile(stats).rfind(
-                "map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustice,durationSeconds,time,multithreading,num_threads,solver,local_repair_strategy,maxNewConflicts,sameConfigCounter,num_inital_conflicts,num_resolved_conflicts,num_unresolved_conflicts\n",
+                "map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustice,durationSeconds,time,multithreading,num_threads,solver,local_repair_strategy,maxNewConflicts,sameConfigCounter,sameConflictHashCounter,num_inital_conflicts,num_resolved_conflicts,num_unresolved_conflicts\n",
                 0
             ) == 0,
             "Stats header is incorrect."
@@ -200,7 +201,7 @@ int main() {
         );
         requireTest(
             readFile(stats).find(
-                ",false,1," + solver + (local ? ",RESOLVE_BY_AGENT,0,7,0,0,0\n" : ",-,0,0,0,0,0\n")
+                ",false,1," + solver + (local ? ",RESOLVE_BY_AGENT,0,7,2,0,0,0\n" : ",-,0,0,0,0,0,0\n")
             ) != std::string::npos,
             "Stats solver metadata is incorrect."
         );
@@ -247,7 +248,7 @@ int main() {
         );
         if (!local) {
             run.numAgents = 1;
-            for (int field = 0; field < 5; ++field) {
+            for (int field = 0; field < 6; ++field) {
                 auto invalid = run;
                 switch (field) {
                 case 0: invalid.multithreading = true; break;
@@ -255,9 +256,13 @@ int main() {
                 case 2: invalid.localRepair = true; break;
                 case 3: invalid.localRepairStrategy = mapf::LocalRepairStrategy::RESOLVE_BY_AGENT; break;
                 case 4: invalid.sameConfigCounter = 1; break;
+                case 5: invalid.sameConflictHashCounter = 1; break;
                 }
                 requireTest(!mapf::experiments::writeExperimentArtifacts(instance, invalid, 0.5),
                     "Full-path writer accepted inconsistent solver metadata.");
+                invalid.solver = "PriorityPlanningSolver";
+                requireTest(!mapf::experiments::writeExperimentArtifacts(instance, invalid, 0.5),
+                    "Priority planning accepted inconsistent solver metadata.");
             }
             requireTest(resultDirectories() == beforeInvalidCount, "Invalid full-path metadata created artifacts.");
         }
@@ -304,6 +309,7 @@ int main() {
             .metrics = mapf::Result(false, 0, 0, 0.0, 0.1),
             .initialPaths = {initialPath},
             .solutionPaths = {{}},
+            .sameConflictHashCounter = local ? 3U : 0U,
             .numAgents = 1,
             .solver = solver,
             .multithreading = local,
@@ -321,6 +327,9 @@ int main() {
             resultDirectories()
         );
         const std::string prefix = directory.filename().string();
+        const auto stats = readFile(directory / (prefix + "_stats.csv"));
+        requireTest(stats.ends_with(local ? ",0,0,3,0,0,0\n" : ",0,0,0,0,0,0\n"),
+            "Failure statistics lost the repeated conflict count.");
         requireTest(
             readFile(directory / (prefix + "_conflicts.csv")) ==
                 "cell_1,cell_2,timestep,conflict_type,agents\n",
@@ -354,7 +363,7 @@ int main() {
             "Uncommitted group paths leaked into the CSV.");
         const auto stats = readFile(directory / (prefix + "_stats.csv"));
         requireTest(stats.find("\n-,-,4,false,2,7,3,") != std::string::npos &&
-            stats.find(",false,1,FullPathRepairIterativeSolver,-,0,0,2,1,1\n") != std::string::npos,
+            stats.find(",false,1,FullPathRepairIterativeSolver,-,0,0,0,2,1,1\n") != std::string::npos,
             "Partial full-path metrics or metadata differ.");
         std::filesystem::remove_all(directory);
     }

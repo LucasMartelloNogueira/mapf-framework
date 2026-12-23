@@ -11,11 +11,19 @@ namespace mapf {
 
     struct VertexEvent {
         std::unordered_set<int> participants;
+
+        bool operator==(const VertexEvent&) const = default;
+
+        bool active() const {
+            return participants.size() > 1;
+        }
     };
 
     struct EdgeEvent {
         std::unordered_set<int> forward;
         std::unordered_set<int> reverse;
+
+        bool operator==(const EdgeEvent&) const = default;
 
         bool active() const {
             return !forward.empty() && !reverse.empty();

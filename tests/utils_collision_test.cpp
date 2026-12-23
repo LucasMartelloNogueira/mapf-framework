@@ -288,6 +288,26 @@ int main() {
         requireTest(state.vertex_agents == originalOccupancy && before.empty(), "V2 mutated the reservations or the independent snapshot.");
     }
 
+    // An explicit goal arrival and a later parked visit have the same global
+    // participants, but only the explicit arrival owns a repair record.
+    {
+        mapf::Grid grid(3, 2);
+        auto* start = grid.getCellPtr(0, 1);
+        auto* goal = grid.getCellPtr(1, 1);
+        auto* top = grid.getCellPtr(1, 0);
+        auto* bottom = grid.getCellPtr(1, 2);
+        std::vector<std::list<mapf::Cell*>> paths{{start, goal}, {top, top, goal, bottom}};
+        auto updated = getCollision(paths);
+        const auto parked = updated.vertexEvents.at({goal, 2});
+        paths[0].push_front(start);
+        auto state = explicitReservations(paths);
+        state.goal_reservations[goal] = {0, 2};
+        UpdateSolutionConflictsV2(paths[0], state, updated, 0, 0);
+        requireSameConflicts(updated, getCollision(paths));
+        requireTest(updated.vertexEvents.at({goal, 2}) == parked && updated.byAgent[0].size() == 1,
+            "Explicit goal arrival changed the event or lost its repair record.");
+    }
+
     // A new edge swap is registered for both directions. A detour removes both
     // obsolete records, including the edge no longer traversed by the repaired agent.
     for (int agentId : {0, 1}) {

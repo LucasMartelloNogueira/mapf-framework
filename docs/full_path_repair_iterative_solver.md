@@ -120,7 +120,9 @@ The solver accepts the four required CLI flags and the general optional
 `-localRepairStrategy`, and `-maxNewConflicts` are rejected, including values
 that resemble defaults. When result writing is enabled, stats record one thread,
 no multithreading,
-`local_repair_strategy=-`, `maxNewConflicts=0`, and `sameConfigCounter=0`.
+`local_repair_strategy=-`, `maxNewConflicts=0`, `sameConfigCounter=0` and
+`sameConflictHashCounter=0`. The two history counters apply only to the local
+repair solvers.
 
 When result writing is enabled, stats and solution CSVs are written for normal
 results, including failures. Failed full-path runs also write current conflicts;

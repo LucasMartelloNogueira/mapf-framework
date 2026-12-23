@@ -26,10 +26,9 @@ A zero worker count or negative conflict limit throws `std::invalid_argument`. A
 - aggregate `Result` metrics;
 - immutable unconstrained A* paths in `initialPaths`;
 - paths and path costs in `Instance::getAgents()` order;
-- `agentAnchorsIndex`, indexed by agent ID, with the zero-based ordinal of each
-  agent's last accepted local anchor (`-1` if none was accepted);
-- `sameConfigCounter`, the number of candidates rejected because their
-  configuration had already been visited;
+- `agentAnchorsIndex`, the most recent repair outcome by agent ID,
+- `sameConfigCounter`, repeated path configurations within the balance limit,
+- `sameConflictHashCounter`, repeated conflict configurations across all valid attempts,
 - conflicts detected immediately after unconstrained A* planning;
 - conflicts remaining at return time; and
 - the safe intervals, blocked reverse-edge arrivals, vertex-to-agent membership, and permanent goal arrivals derived from the returned paths.
@@ -52,7 +51,7 @@ startTime + n - 1
 
 Repeated cell pointers represent explicit waits. Reverse-edge reservations are indexed by arrival time and prevent opposite-direction swaps.
 
-The project uses stay-at-target semantics: every destination is reserved from arrival onward. Intermediate bridge endpoints use `GoalOccupation::Transient`. A bridge that ends the complete path, and the complete fallback, use `GoalOccupation::Permanent`. A copied suffix is checked against explicit vertex reservations, edge swaps, and permanent occupancy; it is accepted when its signed net conflict increase (appeared minus disappeared affected records) does not exceed `maxNewConflicts`.
+The project uses stay-at-target semantics: every destination is reserved from arrival onward. Intermediate bridge endpoints use `GoalOccupation::Transient`. A bridge that ends the complete path, and the complete fallback, use `GoalOccupation::Permanent`. A copied suffix is checked against explicit vertex reservations, edge swaps, and permanent occupancy. Its local balance must be within `maxNewConflicts` and both configuration hashes must be new.
 
 `AStarSippSolver` accepts an explicit policy when reusing a table:
 
@@ -138,18 +137,26 @@ the number that appeared minus the number that disappeared. A balance exceeding
 `maxNewConflicts` rejects the candidate and advances to the next anchor. The
 complete fallback is compared from time zero. The default `0` permits a net-zero
 replacement or net reduction, even when the candidate still contains a
-conflict. The returned appeared/disappeared sets are diagnostic for now;
-`UpdateSolutionConflictsV2` remains responsible for committed conflict updates.
+conflict. The global overload also returns the old and new versions of changed
+events, including parked owners absent from their own repair lists. A change in
+participants replaces an event at the same key. For swaps, the two direction
+groups are compared separately.
 
-Structural checks preserve the endpoints, legal moves/waits and supported time
-range. A 128-bit incremental hash tracks every confirmed configuration. A
-candidate whose hash was already visited is rejected, increments
-`sameConfigCounter`, and leads to the next anchor or the complete fallback.
+Each solve seeds two independent 128-bit hash histories with the initial state.
+For every structurally valid anchor or fallback, XOR the removed and added
+event contributions into the last confirmed conflict hash. A hit increments
+`sameConflictHashCounter` once, even above the balance limit. Within the limit,
+the solver also checks the full path configuration and increments
+`sameConfigCounter` on a hit. Either hit rejects the candidate. The solver
+registers both hashes only after inserting the replacement reservations and
+updating the conflict index with `UpdateSolutionConflictsV2`. A hash collision
+could result in a false rejection.
 
 The anchor ordinal starts at zero for each repair attempt and advances for every
 candidate, including rejected candidates. Acceptance updates
 `agentAnchorsIndex[agentId]`; another accepted local repair replaces that value.
-Full replanning and failed attempts leave it unchanged. This ordinal is exported
+Full replanning sets `-2`, failed repair sets `-3` and untouched paths retain
+`-1`. The outcome is exported
 per agent in the `agentAnchorsIndex` column of the `_solution.csv` artifact.
 
 `UpdateSolutionConflictsV2` receives `SolutionConflicts&`, returns `void`, and updates affected events and agent records in place after insertion of the replacement reservations. If an allocation fails during that update, the solve throws and discards its local result; callers of the update API must also discard the partially updated conflict state.
@@ -191,6 +198,8 @@ For `A` agents, total finite path length `L`, `V` grid cells, and `T` actual rep
 - the one initial reservation build is bounded by `O(L log L)`, with sorting performed per used cell; no scan or interval allocation covers the whole grid;
 - each attempt logs changed memberships and transfers removed nodes and interval vectors; other agents' memberships in the same cell/time are not copied;
 - removal/insertion traverse the supplied paths, scan/sort occupancy only at affected cells, and check remaining owners of affected movements; and
+- hashing a changed event sorts each participant group of size `p` in
+  `O(p log p)` time. Each confirmed state adds a 128-bit key to each history.
 - adaptive local repair performs at most logarithmically many anchor attempts before one complete fallback for a selected conflict.
 
 The temporal owner index increases storage and copy costs. Local regeneration is not simply `O(path length)`: crowded cells and edge endpoint sets require examining other agents too. Candidate path copying and incremental conflict updates remain separate costs. See the [consolidated reservation documentation](incremental_path_reservatons.md) for the problem, design decisions, validation, and performance limits.

@@ -1,4 +1,5 @@
 #include "mapf/utils.hpp"
+#include "conflict_events.hpp"
 #include "mapf/solvers/local_path_repair_solver.hpp"
 
 #include <algorithm>
@@ -313,6 +314,44 @@ mapf::SolutionConflicts updateSolutionConflicts(
     return conflicts;
 }
 
+namespace mapf::conflict_events {
+    const std::unordered_set<int>* occupantsAt(
+        const VertexOccupants& vertices, Cell* cell, int time
+    ) {
+        const auto vertex = vertices.find(cell);
+        if (vertex == vertices.end()) return nullptr;
+        const auto occupants = vertex->second.find(time);
+        return occupants == vertex->second.end() ? nullptr : &occupants->second;
+    }
+
+    VertexEvent vertexEvent(const std::unordered_set<int>* visits,
+        const std::unordered_map<Cell*, GoalReservation>& goals, const CellTime& key
+    ) {
+        VertexEvent event;
+        if (visits) event.participants = *visits;
+        const auto goal = goals.find(key.cell);
+        if (goal != goals.end() && key.time >= goal->second.arrivalTime) {
+            event.participants.insert(goal->second.agentId);
+        }
+        return event;
+    }
+
+    EdgeEvent edgeEvent(const VertexOccupants& vertices, const EdgeTime& key) {
+        const auto movers = [&](Cell* from, Cell* to) {
+            std::unordered_set<int> group;
+            const auto* starts = occupantsAt(vertices, from, key.time - 1);
+            const auto* arrivals = occupantsAt(vertices, to, key.time);
+            if (!starts || !arrivals) return group;
+            if (starts->size() > arrivals->size()) std::swap(starts, arrivals);
+            for (int id : *starts) {
+                if (arrivals->contains(id)) group.insert(id);
+            }
+            return group;
+        };
+        return {movers(key.first, key.second), movers(key.second, key.first)};
+    }
+}
+
 void UpdateSolutionConflictsV2(
     const std::list<mapf::Cell*>& newPath,
     const mapf::PathReservationState& state,
@@ -339,14 +378,6 @@ void UpdateSolutionConflictsV2(
         return;
     }
 
-    const auto explicitOccupantsAt = [&state](mapf::Cell* cell, int time) -> const std::unordered_set<int>* {
-        const auto vertex = state.vertex_agents.find(cell);
-        if (vertex == state.vertex_agents.end()) {
-            return nullptr;
-        }
-        const auto occupants = vertex->second.find(time);
-        return occupants == vertex->second.end() ? nullptr : &occupants->second;
-    };
     const auto sameConflict = [](const auto& first, const auto& second) {
         return !mapf::conflictRecordComesBefore(first, second) &&
             !mapf::conflictRecordComesBefore(second, first);
@@ -408,16 +439,11 @@ void UpdateSolutionConflictsV2(
 
     for (const auto& key : affectedVertices) {
         const mapf::CellConflict record{key.cell, key.time};
-        const auto* explicitParticipants = explicitOccupantsAt(key.cell, key.time);
-        std::unordered_set<int> participants = explicitParticipants == nullptr
-            ? std::unordered_set<int>{} : *explicitParticipants;
-        const auto goal = state.goal_reservations.find(key.cell);
-        if (goal != state.goal_reservations.end() && key.time >= goal->second.arrivalTime) {
-            participants.insert(goal->second.agentId);
-        }
-
-        const bool active = participants.size() > 1;
-        std::unordered_set<int> affectedParticipants = participants;
+        const auto* explicitParticipants = mapf::conflict_events::occupantsAt(
+            state.vertex_agents, key.cell, key.time);
+        auto event = mapf::conflict_events::vertexEvent(explicitParticipants, state.goal_reservations, key);
+        const bool active = event.active();
+        std::unordered_set<int> affectedParticipants = event.participants;
         affectedParticipants.insert(agentId);
         const auto oldEvent = conflicts.vertexEvents.find(key);
         if (oldEvent != conflicts.vertexEvents.end()) {
@@ -430,7 +456,7 @@ void UpdateSolutionConflictsV2(
                 explicitParticipants->contains(participant));
         }
         if (active) {
-            conflicts.vertexEvents.insert_or_assign(key, mapf::VertexEvent{std::move(participants)});
+            conflicts.vertexEvents.insert_or_assign(key, std::move(event));
         } else {
             conflicts.vertexEvents.erase(key);
         }
@@ -438,25 +464,7 @@ void UpdateSolutionConflictsV2(
 
     for (const auto& key : affectedEdges) {
         const mapf::EdgeConflict record{key.first, key.second, key.time};
-        const auto* firstBefore = explicitOccupantsAt(key.first, key.time - 1);
-        const auto* secondNow = explicitOccupantsAt(key.second, key.time);
-        const auto* secondBefore = explicitOccupantsAt(key.second, key.time - 1);
-        const auto* firstNow = explicitOccupantsAt(key.first, key.time);
-        mapf::EdgeEvent event;
-        if (firstBefore != nullptr && secondNow != nullptr) {
-            for (int participant : *firstBefore) {
-                if (secondNow->contains(participant)) {
-                    event.forward.insert(participant);
-                }
-            }
-        }
-        if (secondBefore != nullptr && firstNow != nullptr) {
-            for (int participant : *secondBefore) {
-                if (firstNow->contains(participant)) {
-                    event.reverse.insert(participant);
-                }
-            }
-        }
+        auto event = mapf::conflict_events::edgeEvent(state.vertex_agents, key);
         std::unordered_set<int> affectedParticipants = event.forward;
         affectedParticipants.insert(event.reverse.begin(), event.reverse.end());
         affectedParticipants.insert(agentId);

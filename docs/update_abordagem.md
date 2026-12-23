@@ -17,7 +17,8 @@ O solver mantém os caminhos iniciais, os caminhos correntes, os conflitos resta
 | `vertex_agents[cell][time]` | Agentes presentes explicitamente em uma célula naquele instante |
 | `goal_reservations[cell]` | Dono do destino e instante a partir do qual permanece nele |
 | `safeIntervalTable` | Intervalos seguros das células e bloqueios de movimentos em sentidos opostos |
-| `visitedConfigurations` | Configurações completas de caminhos já aceitas, para impedir sua repetição |
+| `visitedConfigurations` | Hashes da configuração inicial de caminhos e das configurações confirmadas |
+| `conflictHashSet` | Hashes do conjunto inicial de conflitos e dos conjuntos confirmados |
 
 Cada posição de um caminho completo corresponde a um instante absoluto: a primeira célula está em `t=0`. Duas células consecutivas iguais representam uma espera. O custo do caminho é a quantidade de elementos menos um.
 
@@ -103,7 +104,11 @@ Exemplo ilustrativo: um conflito em `X`, no instante 1, é contornado por uma po
 
 `G` é o destino: depois de chegar, o agente permanece nele, mesmo sem novos elementos na lista. Nesse exemplo, a reconexão em `B` muda de 2 para 4; o sufixo e a chegada ao destino atrasam dois instantes. Um conflito antigo em `C@3` pode desaparecer e um novo conflito em `C@5` pode surgir. Esses eventos são reavaliados pela atualização incremental.
 
-Antes de aceitar o candidato, o solver verifica a estrutura: caminho não vazio, extremos corretos, células livres, movimentos entre vizinhos ou esperas e tamanho dentro do limite temporal suportado. Também rejeita uma configuração completa de caminhos já visitada. A ausência de colisões no sufixo não é uma condição de aceitação dessa etapa.
+Antes de aceitar o candidato, o solver verifica a estrutura: caminho não vazio, extremos corretos, células livres, movimentos entre vizinhos ou esperas e tamanho dentro do limite temporal suportado. Em seguida, `getConflictsDiffs` calcula o saldo dos registros locais e as diferenças entre eventos globais. O saldo precisa ser menor ou igual a `maxNewConflicts`. Os hashes da configuração de caminhos e do conjunto de conflitos precisam ser inéditos em seus respectivos históricos.
+
+Cada evento global contribui uma vez para o hash de 128 bits. A contribuição inclui tipo, célula ou aresta canônica, instante absoluto e participantes ordenados, separados por sentido nas trocas. Se um dos três agentes de uma colisão sai, a consulta remove a contribuição do trio e acrescenta a da dupla restante. O XOR dessas versões com o hash confirmado produz o hash candidato sem reconstruir o conjunto inteiro.
+
+O solver incrementa `sameConflictHashCounter` uma vez por tentativa válida que repete conflitos confirmados. Quando o saldo é permitido, também verifica a repetição dos caminhos para `sameConfigCounter`. Uma tentativa pode incrementar ambos. Nenhuma tentativa rejeitada altera os históricos.
 
 ## 5. Fallback completo e falha
 
@@ -125,7 +130,7 @@ Não existe mais `continue_if_failed`, nem o conjunto `ignoredForRevision`. O so
 
 ## 6. Atualização incremental dos conflitos
 
-Depois de montar o candidato, a transação protege suas entradas e `updateReservationState` insere seu caminho completo nas reservas. Somente então `UpdateSolutionConflictsV2` recebe o novo caminho, as reservas atualizadas e o conjunto anterior de conflitos.
+Depois de aceitar o candidato, a transação protege suas entradas e `repair.insertPath` insere seu caminho completo nas reservas. Somente então `UpdateSolutionConflictsV2` recebe o novo caminho, as reservas atualizadas e o conjunto anterior de conflitos.
 
 ### 6.1. Onde começa a atualização
 
@@ -179,33 +184,34 @@ Essa etapa atualiza os registros de conflitos. Ela não modifica novamente os ca
 
 ## 7. Confirmação e próxima iteração
 
-Depois da atualização incremental, o solver registra a configuração aceita, publica o novo caminho e os conflitos atualizados e confirma a transação das reservas. As operações que podem alocar memória precedem essa confirmação. A próxima seleção utiliza esse novo estado.
+Depois da atualização incremental, o solver registra os dois hashes aceitos, publica o novo caminho e os conflitos atualizados e confirma a transação das reservas. As operações que podem alocar memória precedem essa confirmação. A próxima seleção utiliza esse novo estado.
 
 O fluxo principal pode ser resumido pelo pseudocódigo:
 
 ```text
 inicializar caminhos, conflitos e reservas
-registrar a configuração inicial
+registrar a configuração inicial nos dois históricos
 
 enquanto houver um registro de conflito selecionável:
     escolher agente e conflito
     iniciar registro das entradas afetadas e remover o caminho completo desse agente
 
     tentar pontes locais e concatenar prefixo + ponte + sufixo
+    avaliar cada candidato pelo saldo local e pelos dois históricos
     se não houver candidato utilizável:
-        tentar SIPP completo com destino permanente
+        tentar SIPP completo com destino permanente e aplicar os mesmos critérios
     se ainda não houver candidato utilizável:
         restaurar as entradas originais das reservas
         retornar falha com o estado confirmado
 
     proteger as entradas adicionais e inserir o novo caminho nas reservas
     atualizar conflitos antigos e novos afetados pela alteração
-    registrar a configuração, publicar caminho e conflitos e confirmar as reservas
+    registrar ambos os hashes, publicar o caminho e confirmar as reservas
 
 finalizar o resultado com o estado corrente
 ```
 
-A aceitação de um reparo não exige que a quantidade total de conflitos diminua imediatamente. Um desvio pode eliminar um conflito e criar outros no sufixo. O controle de configurações impede retornar exatamente a um conjunto de caminhos já aceito; ele não substitui a atualização dos conflitos nem demonstra que toda instância solucionável será resolvida.
+A aceitação de um reparo não exige que a quantidade total de conflitos diminua imediatamente. Um desvio pode eliminar um conflito e criar outros no sufixo. Os históricos evitam retornar a uma configuração de caminhos ou de conflitos já confirmada. Ainda assim, o solver pode falhar em instâncias solucionáveis.
 
 ## 8. Relação com a abordagem anterior e com o código
 

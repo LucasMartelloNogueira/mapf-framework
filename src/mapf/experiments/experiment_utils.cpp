@@ -181,7 +181,8 @@ namespace mapf::experiments {
                     run.numThreads == 1 &&
                     !run.localRepair && !run.localRepairStrategy &&
                     run.maxNewConflicts == 0 &&
-                    run.sameConfigCounter == 0;
+                    run.sameConfigCounter == 0 &&
+                    run.sameConflictHashCounter == 0;
             }
 
             if (strategyName(run.localRepairStrategy.value_or(
@@ -439,6 +440,7 @@ namespace mapf::experiments {
             "local_repair_strategy",
             "maxNewConflicts",
             "sameConfigCounter",
+            "sameConflictHashCounter",
             "num_inital_conflicts",
             "num_resolved_conflicts",
             "num_unresolved_conflicts"
@@ -461,6 +463,7 @@ namespace mapf::experiments {
                 LocalRepairStrategy::RESOLVE_BY_AGENT)) : "-",
             std::to_string(run.maxNewConflicts),
             std::to_string(run.sameConfigCounter),
+            std::to_string(run.sameConflictHashCounter),
             std::to_string(run.metrics.numInitialConflicts),
             std::to_string(run.metrics.numResolvedConflicts),
             std::to_string(run.metrics.numUnresolvedConflicts)

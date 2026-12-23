@@ -37,6 +37,8 @@ namespace mapf::experiments {
         std::vector<int> agentAnchorsIndex;
         // Repeated configurations rejected by local repair; zero when unavailable.
         std::size_t sameConfigCounter = 0;
+        // Repeated conflict configurations per local solve, zero for other solvers.
+        std::size_t sameConflictHashCounter = 0;
         int numAgents = 0;
         std::string solver;
         bool multithreading = false;

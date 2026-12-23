@@ -1,4 +1,5 @@
 #include "solver_utils.hpp"
+#include "../conflict_events.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -156,16 +157,7 @@ namespace mapf::solver_utils {
             }
         }
 
-        const std::unordered_set<int>* occupantsAt(
-            const VertexOccupants& vertices, Cell* cell, int time
-        ) {
-            const auto vertex = vertices.find(cell);
-            if (vertex == vertices.end()) {
-                return nullptr;
-            }
-            const auto occupants = vertex->second.find(time);
-            return occupants == vertex->second.end() ? nullptr : &occupants->second;
-        }
+        using conflict_events::occupantsAt;
 
         bool hasRemainingMovement(
             const VertexOccupants& vertices, Cell* from, Cell* to, int arrivalTime
@@ -238,15 +230,13 @@ namespace mapf::solver_utils {
                 const auto goal = goalReservations.find(cell);
                 vertexConflict = vertexConflict || (goal != goalReservations.end() &&
                     goal->second.agentId != agentId && goal->second.arrivalTime <= time);
-                if (vertexConflict && !visitor(std::variant<CellConflict, EdgeConflict>{
-                    CellConflict{cell, time}})) {
+                if (vertexConflict && !visitor(CellConflict{cell, time}, nullptr)) {
                     return false;
                 }
                 if (previous != nullptr && hasReverseMovement(
                     vertexOccupants, previous, cell, time, agentId)) {
                     const EdgeTime edge = makeEdgeTime(previous, cell, time);
-                    if (!visitor(std::variant<CellConflict, EdgeConflict>{
-                        EdgeConflict{edge.first, edge.second, time}})) {
+                    if (!visitor(EdgeConflict{edge.first, edge.second, time}, previous)) {
                         return false;
                     }
                 }
@@ -272,8 +262,7 @@ namespace mapf::solver_utils {
             }
             for (const auto& [visitTime, occupants] : finalVisits->second) {
                 if (visitTime > finalArrival && hasOtherAgent(&occupants, agentId) &&
-                    !visitor(std::variant<CellConflict, EdgeConflict>{
-                        CellConflict{finalCell, visitTime}})) {
+                    !visitor(CellConflict{finalCell, visitTime}, nullptr)) {
                     return false;
                 }
             }
@@ -289,6 +278,31 @@ namespace mapf::solver_utils {
             return visitExplicitCandidateConflicts(
                 vertexOccupants, goalReservations, newPath, agentId, t, visitor) &&
                 visitLaterGoalConflicts(vertexOccupants, newPath, agentId, t, visitor);
+        }
+
+        // Keep the departure direction only for callers computing global events.
+        std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
+        collectCandidateConflicts(
+            const VertexOccupants& vertices,
+            const std::unordered_map<Cell*, GoalReservation>& goals,
+            const std::list<Cell*>& path, int agentId, int t,
+            std::unordered_set<EdgeTime, EdgeTimeHash>* forwardEdges = nullptr
+        ) {
+            validateConflictQueryTime(path, t);
+            std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess> records;
+            const auto collect = [&](const std::variant<CellConflict, EdgeConflict>& record,
+                                     Cell* departure) {
+                records.insert(record);
+                if (forwardEdges && departure) {
+                    const auto& edge = std::get<EdgeConflict>(record);
+                    if (departure == edge.cell_1) {
+                        forwardEdges->insert({edge.cell_1, edge.cell_2, edge.time});
+                    }
+                }
+                return true;
+            };
+            visitCandidateConflicts(vertices, goals, path, agentId, t, collect);
+            return records;
         }
 
         int checkedConflictBalance(std::size_t appeared, std::size_t disappeared) {
@@ -360,6 +374,54 @@ namespace mapf::solver_utils {
                 result.appearedConflicts.size(), 
                 result.disappearedConflicts.size()
             );
+        }
+
+        // Emit both versions when only the participants of an active event change.
+        template<class EventMap>
+        void recordEventChange(const typename EventMap::key_type& key,
+            typename EventMap::mapped_type candidate, const EventMap& current,
+            EventMap& removed, EventMap& added
+        ) {
+            const auto old = current.find(key);
+            if (old != current.end()) {
+                if (old->second == candidate) return;
+                removed.emplace(key, old->second);
+            }
+            if (candidate.active()) added.emplace(key, std::move(candidate));
+        }
+
+        // Reconstruct only the affected events using reservations without this agent.
+        GlobalConflictChanges collectGlobalChanges(
+            const VertexOccupants& vertices,
+            const std::unordered_map<Cell*, GoalReservation>& goals,
+            const SolutionConflicts& current, int agentId,
+            const std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>& affected,
+            const std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>& candidate,
+            const std::unordered_set<EdgeTime, EdgeTimeHash>& forwardEdges
+        ) {
+            GlobalConflictChanges changes;
+            for (const auto& record : affected) {
+                const bool participates = candidate.contains(record);
+                if (const auto* vertex = std::get_if<CellConflict>(&record)) {
+                    const CellTime key{vertex->cell, vertex->time};
+                    const auto* visits = occupantsAt(vertices, key.cell, key.time);
+                    auto event = conflict_events::vertexEvent(visits, goals, key);
+                    if (participates) event.participants.insert(agentId);
+                    recordEventChange(key, std::move(event), current.vertexEvents,
+                        changes.removed.vertexEvents, changes.added.vertexEvents);
+                } else {
+                    const auto& edge = std::get<EdgeConflict>(record);
+                    const EdgeTime key{edge.cell_1, edge.cell_2, edge.time};
+                    auto event = conflict_events::edgeEvent(vertices, key);
+                    if (participates) {
+                        auto& group = forwardEdges.contains(key) ? event.forward : event.reverse;
+                        group.insert(agentId);
+                    }
+                    recordEventChange(key, std::move(event), current.edgeEvents,
+                        changes.removed.edgeEvents, changes.added.edgeEvents);
+                }
+            }
+            return changes;
         }
 
         void registerPathReservations(
@@ -477,9 +539,7 @@ namespace mapf::solver_utils {
             return false;
         }
         std::size_t newConflicts = 0;
-        const auto countWithinLimit = [&](
-            const std::variant<CellConflict, EdgeConflict>&
-        ) {
+        const auto countWithinLimit = [&](const auto&, Cell*) {
             ++newConflicts;
             return newConflicts <= static_cast<std::size_t>(maxNewConflicts);
         };
@@ -496,24 +556,50 @@ namespace mapf::solver_utils {
         int t,
         const std::vector<std::variant<CellConflict, EdgeConflict>>& agentConflicts
     ) {
-        validateConflictQueryTime(newPath, t);
-        std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess> candidateConflicts;
-        
-        const auto collectConflict = [&](
-            const std::variant<CellConflict, EdgeConflict>& conflict
-        ) {
-            candidateConflicts.insert(conflict);
-            return true;
-        };
-        visitCandidateConflicts(
-            vertexOccupants, goalReservations, newPath, agentId, t,
-            collectConflict);
+        const auto candidate = collectCandidateConflicts(
+            vertexOccupants, goalReservations, newPath, agentId, t);
+        ConflictsDiffs result;
+        populateConflictDifferences(candidate, collectAffectedOldConflicts(agentConflicts, t), result);
+        return result;
+    }
 
-        const std::set<std::variant<CellConflict, EdgeConflict>, ConflictRecordLess>
-            affectedOldConflicts = collectAffectedOldConflicts(agentConflicts, t);
-        
-            ConflictsDiffs result;
-        populateConflictDifferences(candidateConflicts, affectedOldConflicts, result);
+    ConflictsDiffs getConflictsDiffs(
+        const VertexOccupants& vertexOccupants,
+        const std::unordered_map<Cell*, GoalReservation>& goalReservations,
+        const std::list<Cell*>& newPath, int agentId, int t,
+        const SolutionConflicts& current, std::size_t activeIndex,
+        const std::vector<Cell*>& oldPath
+    ) {
+        if (activeIndex >= current.byAgent.size() || agentId < 0 ||
+            static_cast<std::size_t>(agentId) != activeIndex) {
+            throw std::invalid_argument("Reservation ID must match a valid path index.");
+        }
+        if (t < 0 || static_cast<std::size_t>(t) >= oldPath.size() || newPath.empty() ||
+            oldPath.size() - 1 > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            newPath.front() != oldPath[t] || newPath.back() != oldPath.back()) {
+            throw std::invalid_argument("Replacement must preserve the anchor and destination.");
+        }
+        std::unordered_set<EdgeTime, EdgeTimeHash> forwardEdges;
+        const auto candidate = collectCandidateConflicts(
+            vertexOccupants, goalReservations, newPath, agentId, t, &forwardEdges);
+        auto affected = collectAffectedOldConflicts(current.byAgent[activeIndex], t);
+        ConflictsDiffs result;
+        populateConflictDifferences(candidate, affected, result);
+
+        // Old plus appeared also covers retained keys whose edge groups changed.
+        affected.insert(result.appearedConflicts.begin(), result.appearedConflicts.end());
+        // A parked owner has no byAgent records for later visits to its goal.
+        const int oldArrival = static_cast<int>(oldPath.size() - 1);
+        const auto visits = vertexOccupants.find(oldPath.back());
+        if (visits != vertexOccupants.end()) {
+            for (const auto& [time, occupants] : visits->second) {
+                if (time > oldArrival && hasOtherAgent(&occupants, agentId)) {
+                    affected.insert(CellConflict{oldPath.back(), time});
+                }
+            }
+        }
+        result.global = collectGlobalChanges(vertexOccupants, goalReservations,
+            current, agentId, affected, candidate, forwardEdges);
         return result;
     }
 

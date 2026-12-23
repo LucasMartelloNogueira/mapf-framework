@@ -113,6 +113,7 @@ O fluxo em `repairInitialPaths` é:
 
 ```text
 construir result.reservations uma vez
+registrar os hashes iniciais de caminhos e de conflitos em históricos separados
 para cada tentativa efetiva de reparo:
     registrar entradas afetadas pelo caminho antigo
     remover o caminho completo do agente ativo do estado
@@ -120,22 +121,32 @@ para cada tentativa efetiva de reparo:
         validar a estrutura do candidato completo
         comparar com getConflictsDiffs o sufixo a partir do tempo da âncora
         calcular saldo = conflitos que apareceram - conflitos que desapareceram
+        calcular o hash global de conflitos e contar uma eventual repetição
         rejeitar quando o saldo for maior que maxNewConflicts
+        calcular o hash global de caminhos e contar uma eventual repetição
+        rejeitar se qualquer um dos dois hashes já tiver sido confirmado
         se rejeitado: tentar a próxima âncora
-    se todas falharem: buscar caminho completo e comparar o saldo a partir do tempo zero
+    se todas falharem: buscar caminho completo e aplicar os mesmos critérios desde o tempo zero
     se o fallback falhar: restaurar as entradas registradas e retornar falha
     se aceito:
         proteger entradas adicionais e adicionar o novo caminho completo ao estado
         preparar as demais alterações que possam alocar memória
         atualizar os conflitos afetados, incluindo as ocupações permanentes
-        publicar caminhos e conflitos e confirmar a transação das reservas
+        registrar os dois hashes e publicar o caminho antes de confirmar as reservas
 ```
 
 Para um sufixo iniciado em `t`, conflitos de vértice antigos em `time >= t` e
 conflitos de aresta antigos em `time > t` pertencem à parte afetada. Registros
 que permanecem no candidato não entram em nenhum lado da diferença. O valor
-padrão `maxNewConflicts = 0` aceita redução ou troca com saldo zero; os conjuntos
-detalhados retornados ainda não atualizam o índice de conflitos confirmado.
+padrão `maxNewConflicts = 0` permite uma redução ou troca com saldo zero
+se os dois hashes forem inéditos.
+
+A consulta recebe as reservas sem o agente ativo e o índice confirmado ainda
+com esse agente. Ela mantém o saldo local e calcula as versões globais removidas
+e adicionadas em `ConflictsDiffs::global`. O cálculo inclui ocupantes permanentes
+e diferencia os participantes de cada sentido de uma troca. Cada versão
+contribui uma vez para o XOR que atualiza o hash de conflitos. Só
+`UpdateSolutionConflictsV2` altera o índice confirmado após a aceitação.
 
 Adicionar o novo caminho diretamente ao estado original deixaria reservas obsoletas. Exemplo: a rota antiga passa por `A@5` e a nova por `B@5`; sem exclusão prévia, ambas ficariam reservadas.
 

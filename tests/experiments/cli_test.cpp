@@ -93,7 +93,7 @@ namespace {
         );
         requireTest(
             stats.rfind(
-                "map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustice,durationSeconds,time,multithreading,num_threads,solver,local_repair_strategy,maxNewConflicts,sameConfigCounter,num_inital_conflicts,num_resolved_conflicts,num_unresolved_conflicts\n",
+                "map,instance_name,num_agents,success,paths_resolved,sumOfCosts,makespan,injustice,durationSeconds,time,multithreading,num_threads,solver,local_repair_strategy,maxNewConflicts,sameConfigCounter,sameConflictHashCounter,num_inital_conflicts,num_resolved_conflicts,num_unresolved_conflicts\n",
                 0
             ) == 0,
             "Stats header is incorrect."
@@ -106,7 +106,7 @@ namespace {
         requireTest(
             stats.find(
                 "," + solver + "," +
-                (localRepair ? "RESOLVE_BY_AGENT" : "-") + ",0,0,0,0,0\n"
+                (localRepair ? "RESOLVE_BY_AGENT" : "-") + ",0,0,0,0,0,0\n"
             ) != std::string::npos,
             solver + " metadata was not serialized from CLI options."
         );
@@ -250,6 +250,37 @@ int main() {
         }
     }
 
+    // A failed solve must retain the repeats counted across several attempted anchors.
+    {
+        const auto repeatMap = directory / "repeat.map";
+        const auto repeatScenario = directory / "repeat.scen";
+        std::ofstream(repeatMap) <<
+            "type octile\nheight 8\nwidth 8\nmap\n"
+            "..@@...@\n..@@..@.\n......@.\n.@.@@.@.\n"
+            "@.......\n.....@..\n..@...@.\n..@...@.\n";
+        std::ofstream(repeatScenario) <<
+            "version 1\n"
+            "0 repeat.map 8 8 6 0 4 2 4\n"
+            "0 repeat.map 8 8 3 2 7 4 6\n"
+            "0 repeat.map 8 8 6 4 0 6 8\n"
+            "0 repeat.map 8 8 0 6 7 3 10\n"
+            "0 repeat.map 8 8 3 4 4 0 7\n"
+            "0 repeat.map 8 8 7 1 5 1 8\n"
+            "0 repeat.map 8 8 4 5 7 2 6\n";
+        for (const std::string solver : {"LocalPathRepairIterativeSolver", "LocalPathRepairParallelSolver"}) {
+            const auto before = resultDirectories();
+            std::vector<std::string> args{"mapf_app", "-map", repeatMap.string(),
+                "-scen", repeatScenario.string(), "-solver", solver, "-agents", "7", "-maxNewConflicts", "1"};
+            if (solver == "LocalPathRepairParallelSolver") args.insert(args.end(), {"-threads", "2"});
+            requireTest(invoke(std::move(args)) == 1, "Expected a partial solution after repeated conflicts.");
+            const auto run = findNewDirectory(before);
+            const auto stats = readFile(run / (run.filename().string() + "_stats.csv"));
+            requireTest(stats.ends_with("," + solver + ",RESOLVE_BY_AGENT,1,0,6,9,6,3\n"),
+                "CLI lost repeated conflicts or changed the last confirmed metrics.");
+            std::filesystem::remove_all(run);
+        }
+    }
+
     // Scenario: two agents swap an edge in a one-cell corridor. Expected: CLI returns algorithmic-failure code 1 and writes final paths plus the unresolved normalized conflict.
     {
         const std::filesystem::path corridorMap = directory / "corridor.map";
@@ -289,7 +320,7 @@ int main() {
             );
             requireTest(
                 stats.find("\ncorridor.map,corridor.scen,2,false,") !=
-                    std::string::npos && stats.ends_with(",1,0,1\n"),
+                    std::string::npos && stats.ends_with(",0,0,0,1,0,1\n"),
                 "Failed CLI run did not serialize the agent count and conflict metrics."
             );
             requireTest(

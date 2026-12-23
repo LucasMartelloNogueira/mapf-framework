@@ -80,6 +80,12 @@ int main() {
         mapf::LocalPathRepairParallelSolver solver(instance, 2);
         mapf::LocalPathRepairResult result = solver.solve();
 
+        requireTest(result.sameConflictHashCounter == 0 && result.sameConfigCounter == 0,
+            "A new configuration was counted as repeated.");
+        const auto repeatedRun = solver.solve();
+        requireTest(repeatedRun.metrics.success && repeatedRun.paths == result.paths &&
+            repeatedRun.sameConflictHashCounter == 0 && repeatedRun.sameConfigCounter == 0,
+            "A previous run leaked configuration history into the parallel solver.");
         requireTest(!result.initialConflicts.vertexEvents.empty(), "The crossing fixture did not create an initial conflict.");
         requireTest(result.metrics.success, "The crossing paths were not repaired.");
         requireTest(result.remainingConflicts.vertexEvents.empty(), "A vertex conflict remained after crossing repair.");
